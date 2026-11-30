@@ -737,8 +737,8 @@
                   </div>
                 </div>
 
-                <!-- LINE Group Button Replica -->
-                <div class="flex items-center justify-center gap-2">
+                <!-- LINE Group Button Replica (ซ่อนไว้ชั่วคราวให้ตรงกับหน้า Login จริง) -->
+                <div id="slide-line-group-join-replica" class="hidden items-center justify-center gap-2" aria-hidden="true">
                   <span class="pin">3</span>
                   <div class="w-full py-2.5 px-4 bg-[#06C755] text-white rounded-xl shadow-sm flex items-center justify-center gap-2 text-xs font-semibold">
                     <i class="fa-brands fa-line text-lg"></i>
@@ -769,8 +769,8 @@
               <p class="leading-relaxed"><strong>กดปุ่ม `เข้าสู่ระบบด้วย Google`:</strong> เลือกบัญชี Gmail ของคุณครู ระบบจะดึงชื่อ-นามสกุลและอีเมลมาผูกสิทธิ์ให้อัตโนมัติ (เข้าครั้งแรกได้สิทธิ์ `Teacher` ทันที)</p>
             </div>
             <div class="flex items-start gap-2.5">
-              <span class="pin">3</span>
-              <p class="leading-relaxed"><strong>ปุ่มสีเขียว `เข้าร่วมกลุ่ม LINE แจ้งเตือน`:</strong> สำหรับทีมช่างและเจ้าหน้าที่ที่ต้องการเข้ากลุ่ม LINE รวมของโรงเรียน</p>
+              <span class="w-5 h-5 rounded-full bg-[#B0EDE6] text-[#265D5A] flex items-center justify-center shrink-0 text-[10px] mt-0.5"><i class="fa-solid fa-bell"></i></span>
+              <p class="leading-relaxed"><strong>การแจ้งเตือนหลักผ่านแอปโดยตรง:</strong> ปัจจุบันระบบใช้การแจ้งเตือนในแอป (Web Push / กระดิ่งแจ้งเตือน) เป็นหลัก จึงซ่อนปุ่มกดเข้ากลุ่ม LINE บนหน้าเข้าสู่ระบบเพื่อให้เข้าใช้งานได้สะดวกรวดเร็วยิ่งขึ้น</p>
             </div>
           </div>
 

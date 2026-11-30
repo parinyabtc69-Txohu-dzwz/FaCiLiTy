@@ -47,6 +47,13 @@ function runStaticChecks() {
   assert(indexHtml.includes('id="gnav-document"'), 'Sidebar must include #gnav-document for Document Hub');
   assert(indexHtml.includes('id="page-document"'), 'page-document must be compiled');
   assert(indexHtml.includes('openRoleTestModal()'), 'Compiled HTML must expose Admin role-test button');
+  assert(indexHtml.includes('NotificationHub.testLineNotification()'), 'Admin LINE test button must remain available');
+  const lineJoinMatch = indexHtml.match(/<div[^>]*id="line-group-join-wrapper"[^>]*>/);
+  assert(lineJoinMatch && /\bhidden\b/.test(lineJoinMatch[0]) && !/\bflex\b/.test(lineJoinMatch[0]), 'LINE group join wrapper must remain hidden without flex override');
+  assert(indexHtml.includes('id="line-browser-alert"'), 'In-app browser LINE detection alert must remain available');
+  const slideHtml = read('สไลด์คู่มือการใช้งานและนำเสนอ_FaCiLiTy_v1.0.html');
+  const slideLineReplica = slideHtml.match(/<div[^>]*id="slide-line-group-join-replica"[^>]*>/);
+  assert(slideLineReplica && /\bhidden\b/.test(slideLineReplica[0]) && !/\bflex\b/.test(slideLineReplica[0]), 'Slide 4 LINE group replica must remain hidden without flex override');
   assert(!indexHtml.includes('submitTrackModal') && !indexHtml.includes('closeTrackModal'), 'Orphan trackTicketModal must be removed');
 
   // 3. build.js has no non-existent loadOrder entries
