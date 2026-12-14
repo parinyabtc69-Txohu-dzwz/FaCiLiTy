@@ -1468,6 +1468,38 @@ async function handleCredentialResponse(response) {
   }
 }
 
+function syncNotificationHubForSession_() {
+  if (!window.NotificationHub) return;
+  const isEligible = (typeof window.NotificationHub.isNotificationEligibleRole === 'function')
+    ? window.NotificationHub.isNotificationEligibleRole()
+    : Boolean(currentRole && String(currentRole).toLowerCase() !== 'teacher');
+  if (!isEligible) {
+    if (typeof window.NotificationHub.unregisterFCMProfile === 'function') {
+      window.NotificationHub.unregisterFCMProfile();
+    }
+    if (typeof window.NotificationHub.stopListeners === 'function') {
+      window.NotificationHub.stopListeners();
+    }
+    if (typeof window.NotificationHub.updatePermissionUI === 'function') {
+      window.NotificationHub.updatePermissionUI();
+    }
+    return;
+  }
+  if (typeof window.NotificationHub.init === 'function') {
+    window.NotificationHub.init();
+  }
+  if (typeof window.NotificationHub.refreshTokenProfile === 'function') {
+    window.NotificationHub.refreshTokenProfile();
+  }
+  if (typeof window.NotificationHub.renderList === 'function') {
+    window.NotificationHub.renderList();
+    window.NotificationHub.updateBadge();
+  }
+  if (typeof window.NotificationHub.updatePermissionUI === 'function') {
+    window.NotificationHub.updatePermissionUI();
+  }
+}
+
 function finalizeLogin(name, role, email) {
   currentTeacher = name;
   currentRole = role;
@@ -1488,18 +1520,7 @@ function finalizeLogin(name, role, email) {
   // ดึงข้อมูลหลักใน background ทันที เพื่อให้ Dashboard โหลดเร็วขึ้น
   if (isAdminLoggedIn) prefetchAllData();
 
-  if (window.NotificationHub) {
-    if (typeof window.NotificationHub.init === 'function') {
-      window.NotificationHub.init();
-    }
-    if (typeof window.NotificationHub.refreshTokenProfile === 'function') {
-      window.NotificationHub.refreshTokenProfile();
-    }
-    if (typeof window.NotificationHub.renderList === 'function') {
-      window.NotificationHub.renderList();
-      window.NotificationHub.updateBadge();
-    }
-  }
+  syncNotificationHubForSession_();
   
   alertBox('success', 'เข้าสู่ระบบสำเร็จ', `ยินดีต้อนรับ คุณ ${currentTeacher}`, { timer: 1500, showConfirmButton: false })
     .then(() => {
@@ -1606,13 +1627,9 @@ async function syncSessionUserFromFirestore() {
 
     if (changed) {
       updateSessionUI();
-      if (window.NotificationHub) {
-        if (typeof window.NotificationHub.refreshTokenProfile === 'function') window.NotificationHub.refreshTokenProfile();
-        if (typeof window.NotificationHub.updateBadge === 'function') window.NotificationHub.updateBadge();
-        if (typeof window.NotificationHub.renderList === 'function') window.NotificationHub.renderList();
-      }
+      syncNotificationHubForSession_();
     } else if (window.NotificationHub && typeof window.NotificationHub.updatePermissionUI === 'function') {
-      window.NotificationHub.updatePermissionUI();
+      syncNotificationHubForSession_();
     }
     return { email: savedEmail, role: freshRole, status: freshStatus };
   } catch (err) {
@@ -3780,18 +3797,7 @@ function localDevLogin(name, role, email) {
   updateSessionUI();
   if (isAdminLoggedIn) prefetchAllData();
 
-  if (window.NotificationHub) {
-    if (typeof window.NotificationHub.init === 'function') {
-      window.NotificationHub.init();
-    }
-    if (typeof window.NotificationHub.refreshTokenProfile === 'function') {
-      window.NotificationHub.refreshTokenProfile();
-    }
-    if (typeof window.NotificationHub.renderList === 'function') {
-      window.NotificationHub.renderList();
-      window.NotificationHub.updateBadge();
-    }
-  }
+  syncNotificationHubForSession_();
 
   if (typeof Swal !== 'undefined') {
     Swal.fire({

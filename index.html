@@ -396,17 +396,17 @@
           <!-- Footer Actions -->
           <div class="border-t p-2.5 bg-slate-50 flex items-center justify-between gap-1.5 text-xs">
             <div class="flex items-center gap-1.5 flex-wrap">
-              <!-- Admin Test Controls (เฉพาะบทบาท Admin เท่านั้น) -->
+              <!-- Notification Test Controls (เปิดทุกบทบาท ยกเว้นครู) -->
               <div id="notif-admin-actions" class="hidden items-center gap-1.5 flex-wrap">
-                <button onclick="NotificationHub.testDeviceNotification()" title="ยิงทดสอบระบบเตือนในแอป (เฉพาะแอดมิน)"
+                <button onclick="NotificationHub.testDeviceNotification()" title="ยิงทดสอบระบบเตือนในแอป (เปิดทุกบทบาท ยกเว้นครู)"
                   class="px-2.5 py-1.5 rounded-xl font-bold text-white bg-[#265D5A] hover:bg-[#1a403d] transition-all flex items-center gap-1 shadow-sm active:scale-95">
                   <i class="fa-solid fa-bell text-xs"></i> เตือนในแอป
                 </button>
-                <button onclick="NotificationHub.openRoleTestModal()" title="เลือกยิงทดสอบแจ้งเตือนตามบทบาท (เฉพาะแอดมิน)"
+                <button onclick="NotificationHub.openRoleTestModal()" title="เลือกยิงทดสอบแจ้งเตือนตามบทบาท (เปิดทุกบทบาท ยกเว้นครู)"
                   class="px-2.5 py-1.5 rounded-xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-all flex items-center gap-1 shadow-sm active:scale-95">
                   <i class="fa-solid fa-users-viewfinder text-xs"></i> ตามโรล
                 </button>
-                <button onclick="NotificationHub.testLineNotification()" title="ยิงทดสอบเข้า LINE กลุ่มโดยตรง (เฉพาะแอดมิน)"
+                <button onclick="NotificationHub.testLineNotification()" title="ยิงทดสอบเข้า LINE กลุ่มโดยตรง (เปิดทุกบทบาท ยกเว้นครู)"
                   class="px-2.5 py-1.5 rounded-xl font-bold text-white bg-[#06C755] hover:bg-[#05b34c] transition-all flex items-center gap-1 shadow-sm active:scale-95">
                   <i class="fa-brands fa-line text-sm"></i> ทดสอบ LINE
                 </button>
@@ -5183,6 +5183,38 @@ async function handleCredentialResponse(response) {
   }
 }
 
+function syncNotificationHubForSession_() {
+  if (!window.NotificationHub) return;
+  const isEligible = (typeof window.NotificationHub.isNotificationEligibleRole === 'function')
+    ? window.NotificationHub.isNotificationEligibleRole()
+    : Boolean(currentRole && String(currentRole).toLowerCase() !== 'teacher');
+  if (!isEligible) {
+    if (typeof window.NotificationHub.unregisterFCMProfile === 'function') {
+      window.NotificationHub.unregisterFCMProfile();
+    }
+    if (typeof window.NotificationHub.stopListeners === 'function') {
+      window.NotificationHub.stopListeners();
+    }
+    if (typeof window.NotificationHub.updatePermissionUI === 'function') {
+      window.NotificationHub.updatePermissionUI();
+    }
+    return;
+  }
+  if (typeof window.NotificationHub.init === 'function') {
+    window.NotificationHub.init();
+  }
+  if (typeof window.NotificationHub.refreshTokenProfile === 'function') {
+    window.NotificationHub.refreshTokenProfile();
+  }
+  if (typeof window.NotificationHub.renderList === 'function') {
+    window.NotificationHub.renderList();
+    window.NotificationHub.updateBadge();
+  }
+  if (typeof window.NotificationHub.updatePermissionUI === 'function') {
+    window.NotificationHub.updatePermissionUI();
+  }
+}
+
 function finalizeLogin(name, role, email) {
   currentTeacher = name;
   currentRole = role;
@@ -5203,18 +5235,7 @@ function finalizeLogin(name, role, email) {
   // ดึงข้อมูลหลักใน background ทันที เพื่อให้ Dashboard โหลดเร็วขึ้น
   if (isAdminLoggedIn) prefetchAllData();
 
-  if (window.NotificationHub) {
-    if (typeof window.NotificationHub.init === 'function') {
-      window.NotificationHub.init();
-    }
-    if (typeof window.NotificationHub.refreshTokenProfile === 'function') {
-      window.NotificationHub.refreshTokenProfile();
-    }
-    if (typeof window.NotificationHub.renderList === 'function') {
-      window.NotificationHub.renderList();
-      window.NotificationHub.updateBadge();
-    }
-  }
+  syncNotificationHubForSession_();
   
   alertBox('success', 'เข้าสู่ระบบสำเร็จ', `ยินดีต้อนรับ คุณ ${currentTeacher}`, { timer: 1500, showConfirmButton: false })
     .then(() => {
@@ -5321,13 +5342,9 @@ async function syncSessionUserFromFirestore() {
 
     if (changed) {
       updateSessionUI();
-      if (window.NotificationHub) {
-        if (typeof window.NotificationHub.refreshTokenProfile === 'function') window.NotificationHub.refreshTokenProfile();
-        if (typeof window.NotificationHub.updateBadge === 'function') window.NotificationHub.updateBadge();
-        if (typeof window.NotificationHub.renderList === 'function') window.NotificationHub.renderList();
-      }
+      syncNotificationHubForSession_();
     } else if (window.NotificationHub && typeof window.NotificationHub.updatePermissionUI === 'function') {
-      window.NotificationHub.updatePermissionUI();
+      syncNotificationHubForSession_();
     }
     return { email: savedEmail, role: freshRole, status: freshStatus };
   } catch (err) {
@@ -7495,18 +7512,7 @@ function localDevLogin(name, role, email) {
   updateSessionUI();
   if (isAdminLoggedIn) prefetchAllData();
 
-  if (window.NotificationHub) {
-    if (typeof window.NotificationHub.init === 'function') {
-      window.NotificationHub.init();
-    }
-    if (typeof window.NotificationHub.refreshTokenProfile === 'function') {
-      window.NotificationHub.refreshTokenProfile();
-    }
-    if (typeof window.NotificationHub.renderList === 'function') {
-      window.NotificationHub.renderList();
-      window.NotificationHub.updateBadge();
-    }
-  }
+  syncNotificationHubForSession_();
 
   if (typeof Swal !== 'undefined') {
     Swal.fire({
@@ -11395,6 +11401,7 @@ const NotificationHub = (function () {
 
   async function playChime() {
     try {
+      if (!isNotificationEligibleRole()) return;
       const soundEnabled = localStorage.getItem(STORAGE_SOUND_KEY) !== 'false';
       if (!soundEnabled) return;
 
@@ -11473,6 +11480,7 @@ const NotificationHub = (function () {
 
   // ── 5. แสดงกล่องแจ้งเตือนลอยหน้าจอ (Floating Toast Banner) ─────────────────
   function showToast(item) {
+    if (!isNotificationEligibleRole()) return;
     const container = document.getElementById('toast-notification-container');
     if (!container) return;
 
@@ -12142,7 +12150,8 @@ const NotificationHub = (function () {
     }
   }
 
-  // ── 11. ตรวจสอบสิทธิ์ผู้รับตามบทบาทหน้าที่ (Role-Based Notification Filtering) ─
+  // ── 11. ตรวจสอบสิทธิ์ผู้รับตามบทบาทหน้าที่ (เปิดทุกโรล ยกเว้น Teacher) ─
+  const ALL_OPERATIONAL_ROLES = ['admin', 'supervisor', 'staff', 'tech', 'av', 'executive'];
   const ROLE_TEST_TARGETS = [
     { key: 'admin', label: 'Admin (ผู้ดูแลระบบ)', shortLabel: 'Admin', roles: ['admin'], icon: 'fa-shield-halved', badgeBg: 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100' },
     { key: 'supervisor', label: 'Supervisor (หัวหน้างาน)', shortLabel: 'Supervisor', roles: ['supervisor'], icon: 'fa-user-tie', badgeBg: 'bg-teal-50 text-teal-700 border-teal-200 hover:bg-teal-100' },
@@ -12150,8 +12159,7 @@ const NotificationHub = (function () {
     { key: 'tech', label: 'Tech (ช่างซ่อมบำรุง / ไอที)', shortLabel: 'Tech', roles: ['tech'], icon: 'fa-wrench', badgeBg: 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100' },
     { key: 'av', label: 'AV (เจ้าหน้าที่โสตฯ)', shortLabel: 'AV', roles: ['av'], icon: 'fa-microphone-lines', badgeBg: 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100' },
     { key: 'executive', label: 'Executive (ผู้บริหาร)', shortLabel: 'Executive', roles: ['executive'], icon: 'fa-crown', badgeBg: 'bg-violet-50 text-violet-700 border-violet-200 hover:bg-violet-100' },
-    { key: 'teacher', label: 'Teacher (คุณครู / ผู้แจ้งทั่วไป)', shortLabel: 'Teacher', roles: ['teacher'], icon: 'fa-chalkboard-user', badgeBg: 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200' },
-    { key: 'all', label: 'ทุกบทบาท (All Roles)', shortLabel: 'ALL', roles: ['admin', 'supervisor', 'staff', 'tech', 'av', 'executive', 'teacher'], icon: 'fa-bullhorn', badgeBg: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100' }
+    { key: 'all', label: 'ทุกบทบาท (ยกเว้นครู)', shortLabel: 'ALL', roles: ALL_OPERATIONAL_ROLES.slice(), icon: 'fa-bullhorn', badgeBg: 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100' }
   ];
 
   function getCurrentRoleNormalized() {
@@ -12164,36 +12172,55 @@ const NotificationHub = (function () {
     return String(role || '').trim().toLowerCase();
   }
 
-  // เฉพาะบทบาท Admin เท่านั้น (ไม่รวม Supervisor/Staff/Teacher เพื่อจำกัดปุ่มยิงทดสอบอย่างเข้มงวด)
+  function hasActiveLoginSession_() {
+    const email = (
+      (typeof currentEmail !== 'undefined' && currentEmail) ||
+      window.currentEmail ||
+      localStorage.getItem('logged_email') ||
+      ''
+    ).trim();
+    const name = (
+      (typeof currentTeacher !== 'undefined' && currentTeacher) ||
+      window.currentTeacher ||
+      localStorage.getItem('logged_teacher') ||
+      ''
+    ).trim();
+    return Boolean(email || name);
+  }
+
+  function hasFirebaseWriteAuth_() {
+    if (!hasActiveLoginSession_()) return false;
+    const isLocalHost = typeof location !== 'undefined' && ['localhost', '127.0.0.1'].includes(location.hostname);
+    if (isLocalHost && localStorage.getItem('local_dev_bypass') === '1') return true;
+    const authInst = (typeof window !== 'undefined' && window.firebaseAuth) || null;
+    if (authInst) return Boolean(authInst.currentUser);
+    return true;
+  }
+
+  function isNotificationEligibleRole(roleOverride) {
+    if (!hasActiveLoginSession_()) return false;
+    const role = String(roleOverride !== undefined ? roleOverride : getCurrentRoleNormalized()).trim().toLowerCase();
+    if (!role || role === 'teacher' || role === 'user' || role === 'guest' || role.includes('ครู')) {
+      return false;
+    }
+    return matchesTargetRoles_(role, ALL_OPERATIONAL_ROLES);
+  }
+
   function isStrictAdmin() {
     return getCurrentRoleNormalized() === 'admin';
   }
 
-  function getTargetRolesForTaskType(taskType, urgency = '') {
-    const t = String(taskType || '').toLowerCase().trim();
-    const roles = ['admin', 'supervisor', 'staff'];
-    if (t === 'project' || t.includes('โครงการ')) {
-      roles.push('executive');
-    } else if (t === 'av' || t === 'av_repair' || t === 'av-repair' || t.includes('โสต')) {
-      roles.push('av');
-    } else if (t === 'bug' || t === 'admin') {
-      // Admin / Supervisor / Staff only
-    } else {
-      roles.push('tech');
-    }
-    if (/ด่วน|urgent/i.test(String(urgency || '')) && !roles.includes('executive')) {
-      roles.push('executive');
-    }
-    return roles;
+  function getTargetRolesForTaskType(_taskType, _urgency = '') {
+    return ALL_OPERATIONAL_ROLES.slice();
   }
 
   function matchesTargetRoles_(userRoleStr, targetRoles) {
     if (!Array.isArray(targetRoles) || targetRoles.length === 0) return false;
     const role = String(userRoleStr || '').trim().toLowerCase();
-    if (!role) return false;
+    if (!role || role === 'teacher' || role === 'user' || role === 'guest' || role.includes('ครู')) return false;
     return targetRoles.some(raw => {
       const r = String(raw || '').trim().toLowerCase();
-      if (!r) return false;
+      if (!r || r === 'teacher' || r === 'user' || r === 'guest') return false;
       if (role === r || role.includes(r)) return true;
       if (r === 'admin' && role.includes('ผู้ดูแล')) return true;
       if (r === 'tech' && role.includes('ช่าง')) return true;
@@ -12206,96 +12233,30 @@ const NotificationHub = (function () {
   function isTargetRecipient(item) {
     if (!item) return false;
 
-    // 1. การแจ้งเตือนทดสอบระบบ: ถ้ามี targetRoles ชัดเจน ให้ส่งเฉพาะโรลเป้าหมาย; ถ้าไม่มี ให้เห็นเฉพาะ Admin
+    // 0. ปิดการแจ้งเตือนทั้งหมดสำหรับโรลครู (Teacher) และผู้ที่ยังไม่เข้าสู่ระบบ
+    if (!isNotificationEligibleRole()) {
+      return false;
+    }
+
+    // 1. การแจ้งเตือนทดสอบระบบ: ถ้าระบุ targetRoles ชัดเจน ให้ส่งเฉพาะโรลเป้าหมาย (ไม่รวม Teacher); ถ้าไม่ระบุ ให้เปิดทุกโรลที่ไม่ใช่ครู
     const isTestItem = item.isTest === true || isTestTicketId(item.ticketId);
     if (isTestItem) {
       const tRoles = Array.isArray(item.targetRoles)
         ? item.targetRoles.map(r => String(r || '').trim().toLowerCase()).filter(Boolean)
         : [];
       if (tRoles.length === 0) {
-        return isStrictAdmin();
-      }
-      const myRole = getCurrentRoleNormalized() || 'teacher';
-      return tRoles.some(r => myRole === r || (r === 'admin' && myRole.includes('admin')));
-    }
-
-    const userRole = (
-      (typeof currentRole !== 'undefined' && currentRole) ||
-      window.currentRole ||
-      localStorage.getItem('logged_role') ||
-      'Teacher'
-    ).toLowerCase();
-
-    const userEmail = (
-      (typeof currentEmail !== 'undefined' && currentEmail) ||
-      window.currentEmail ||
-      localStorage.getItem('logged_email') ||
-      ''
-    ).toLowerCase().trim();
-
-    const userName = (
-      (typeof currentTeacher !== 'undefined' && currentTeacher) ||
-      window.currentTeacher ||
-      localStorage.getItem('logged_teacher') ||
-      ''
-    ).toLowerCase().trim();
-
-    // 2. ผู้ดูแลระบบและเจ้าหน้าที่ส่วนกลาง (Admin / Supervisor / Staff) ได้รับทุกการแจ้งเตือนเสมอ 100%
-    if (userRole.includes('admin') || userRole.includes('supervisor') || userRole.includes('staff') || userRole.includes('ผู้ดูแล')) {
-      return true;
-    }
-
-    // 2.5 หากรายการระบุ targetRoles ชัดเจน (เช่น งานใหม่, แชท, ปิดงาน) ให้ส่งตรงตามโรลเป้าหมาย
-    if (Array.isArray(item.targetRoles) && item.targetRoles.length > 0) {
-      if (matchesTargetRoles_(userRole, item.targetRoles)) return true;
-    }
-
-    const type = (item.ticketType || item.taskType || item.category || '').toLowerCase();
-
-    // 3. ผู้บริหาร (Executive) รับเฉพาะงานโครงการระยะยาว (Project) ที่ต้องอนุมัติ หรืองานประกาศด่วน
-    if (userRole.includes('executive') || userRole.includes('ผู้บริหาร')) {
-      if (type.includes('project') || type.includes('โครงการ') || item.priority === 'urgent') return true;
-      return false;
-    }
-
-    // 4. ช่างเทคนิค (Tech) รับงานอาคาร, งานไฟฟ้า/ประปา, และงานไอที หรือรายการที่ตนเองถูกมอบหมาย
-    if (userRole.includes('tech') || userRole.includes('ช่าง')) {
-      const techEmail = (item.targetTechEmail || item.technicianEmail || '').toLowerCase().trim();
-      if (userEmail && techEmail && techEmail === userEmail) return true;
-      const techName = (item.targetTechnician || item.technician || '').toLowerCase().trim();
-      if (userName && techName && (techName === userName || techName.includes(userName) || (techName.length >= 2 && userName.includes(techName)))) return true;
-      if (type.includes('repair') || type.includes('building') || type.includes('it') || type.includes('อาคาร') || type.includes('ไอที')) {
         return true;
       }
+      return matchesTargetRoles_(getCurrentRoleNormalized(), tRoles);
     }
 
-    // 5. เจ้าหน้าที่โสตฯ (AV) รับเฉพาะงานขอยืม-คืนอุปกรณ์โสตฯ และงานแจ้งซ่อมอุปกรณ์โสตฯ
-    if (userRole.includes('av') || userRole.includes('โสต')) {
-      const techEmail = (item.targetTechEmail || item.technicianEmail || '').toLowerCase().trim();
-      if (userEmail && techEmail && techEmail === userEmail) return true;
-      if (type.includes('av') || type.includes('โสต')) return true;
-    }
-
-    // 6. ครูผู้แจ้ง (Teacher / General User) ได้รับเฉพาะงานของตนเองเท่านั้น (Zero Spam)
-    const targetEmail = (item.targetUserEmail || item.reporterEmail || '').toLowerCase().trim();
-    if (userEmail && targetEmail && targetEmail === userEmail) return true;
-
-    const repName = (item.ticketReporterName || (isChatNotification(item) ? '' : (item.reporterName || item.reporter || item.borrower)) || '').toLowerCase().trim();
-    if (userName && userName.length >= 2 && repName && (repName === userName || repName.includes(userName))) {
-      return true;
-    }
-
-    // 7. ประกาศส่วนกลางของโรงเรียน (General Announcements)
-    if (type.includes('announcement') || type.includes('ประกาศ') || item.category === 'ประกาศ') {
-      return true;
-    }
-
-    return false;
+    // 2. งานจริงในระบบทุกประเภท: เปิดแจ้งเตือนผ่านแอปให้ครบทุกโรลที่ไม่ใช่ครู (Admin / Supervisor / Staff / Tech / AV / Executive)
+    return true;
   }
 
   // ── 12. ระบบจัดการสิทธิ์การแจ้งเตือนบนอุปกรณ์ (Device Push & Native Permission) ───
   function checkIsAdminUser() {
-    return isStrictAdmin();
+    return isNotificationEligibleRole();
   }
 
   function checkNotificationPermission() {
@@ -12309,7 +12270,25 @@ const NotificationHub = (function () {
     const perm = checkNotificationPermission();
     const dropdownBanner = document.getElementById('notif-permission-status');
     const homeBanners = document.querySelectorAll('.notif-permission-prompt-card');
-    const isAdmin = isStrictAdmin();
+    const bellBtn = document.getElementById('notification-bell');
+    const notifDropdown = document.getElementById('notification-dropdown');
+    const adminActions = document.getElementById('notif-admin-actions');
+    const canNotify = isNotificationEligibleRole();
+
+    // ปิด/ซ่อนระบบแจ้งเตือนผ่านแอปทั้งหมดสำหรับโรลครู (Teacher) และผู้ที่ยังไม่เข้าสู่ระบบ
+    if (!canNotify) {
+      homeBanners.forEach(el => el.classList.add('hidden'));
+      if (dropdownBanner) dropdownBanner.classList.add('hidden');
+      if (adminActions) {
+        adminActions.classList.add('hidden');
+        adminActions.classList.remove('flex');
+      }
+      if (bellBtn) bellBtn.classList.add('hidden');
+      if (notifDropdown) notifDropdown.classList.add('hidden');
+      return;
+    }
+
+    if (bellBtn) bellBtn.classList.remove('hidden');
 
     if (perm === 'granted') {
       // ✅ ได้รับอนุญาตแล้ว: ปิดซ่อนการ์ดขอสิทธิ์
@@ -12321,10 +12300,9 @@ const NotificationHub = (function () {
             <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
             <span class="text-[11px] font-semibold text-emerald-800">เปิดการแจ้งเตือนบนอุปกรณ์แล้ว</span>
           </div>
-          ${isAdmin ? `
           <button onclick="NotificationHub.testDeviceNotification()" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-lg text-[10px] font-bold shadow-sm transition-all flex items-center gap-1 shrink-0">
             <i class="fa-solid fa-bell"></i> ยิงทดสอบเตือน
-          </button>` : ''}
+          </button>
         `;
         dropdownBanner.className = 'px-3 py-1.5 bg-emerald-50 border-b border-emerald-100 flex items-center justify-between text-xs';
         dropdownBanner.classList.remove('hidden');
@@ -12389,38 +12367,22 @@ const NotificationHub = (function () {
       if (dropdownBanner) dropdownBanner.classList.add('hidden');
     }
 
-    // ซ่อนหรือแสดงปุ่มควบคุมทดสอบระบบสำหรับผู้ดูแล (เฉพาะ Admin เท่านั้น)
-    const adminActions = document.getElementById('notif-admin-actions');
+    // เปิดปุ่มควบคุมทดสอบแจ้งเตือนสำหรับทุกบทบาทที่ไม่ใช่ครู
     if (adminActions) {
-      if (isAdmin) {
-        adminActions.classList.remove('hidden');
-        adminActions.classList.add('flex');
-      } else {
-        adminActions.classList.add('hidden');
-        adminActions.classList.remove('flex');
-      }
+      adminActions.classList.remove('hidden');
+      adminActions.classList.add('flex');
     }
   }
 
   async function requestNativePermission() {
+    if (!isNotificationEligibleRole()) return;
     unlockAudioContext();
 
     // 1. ตรวจสอบว่าอนุญาตไปแล้วหรือยัง เพื่อป้องกันการแจ้งเตือนซ้ำซ้อน
     if ('Notification' in window && Notification.permission === 'granted') {
       updatePermissionUI();
       requestFCMToken();
-      if (isStrictAdmin()) {
-        testDeviceNotification();
-      } else if (typeof Swal !== 'undefined') {
-        Swal.fire({
-          toast: true,
-          position: 'top-end',
-          icon: 'success',
-          title: 'เปิดใช้งานการแจ้งเตือนเรียบร้อยแล้ว',
-          showConfirmButton: false,
-          timer: 2000
-        });
-      }
+      testDeviceNotification();
       return;
     }
 
@@ -12494,6 +12456,7 @@ const NotificationHub = (function () {
 
   function showDeviceNotification(title, options = {}) {
     try {
+      if (!isNotificationEligibleRole()) return;
       if (!('Notification' in window)) return;
       if (Notification.permission !== 'granted') return;
 
@@ -12505,7 +12468,7 @@ const NotificationHub = (function () {
         tag: options.tag || ('facility-notif-' + Date.now()),
         renotify: true,
         data: {
-          url: options.url || (window.location.origin + window.location.pathname + (options.ticketId ? ('?ticketId=' + encodeURIComponent(options.ticketId)) : '')),
+          url: options.url || (((typeof window !== 'undefined' && window.location) ? (window.location.origin + window.location.pathname) : './') + (options.ticketId ? ('?ticketId=' + encodeURIComponent(options.ticketId)) : '')),
           ticketId: options.ticketId || ''
         }
       };
@@ -12534,6 +12497,9 @@ const NotificationHub = (function () {
   // ── 11.1 ขอสิทธิ์และดึง FCM Token สำหรับ Web Push ล็อกหน้าจอ ────────────
   async function requestFCMToken(retryCount = 0) {
     try {
+      if (!isNotificationEligibleRole() || !hasFirebaseWriteAuth_()) {
+        return null;
+      }
       if (!('Notification' in window) || Notification.permission !== 'granted') {
         console.log('[NotificationHub] Notification permission not granted, skipping FCM token request');
         return null;
@@ -12583,6 +12549,7 @@ const NotificationHub = (function () {
   // ── 11.2 บันทึก FCM Token ลง Firestore (fcm_tokens) พร้อมผูกบทบาทและอีเมล ──
   async function saveFCMTokenToFirestore(token) {
     if (!token) return;
+    if (!isNotificationEligibleRole() || !hasFirebaseWriteAuth_()) return;
     if (!window.firestoreDb) {
       setTimeout(() => saveFCMTokenToFirestore(token), 1000);
       return;
@@ -12708,13 +12675,13 @@ const NotificationHub = (function () {
   }
 
   function requireStrictAdminAlert_() {
-    if (isStrictAdmin()) return true;
+    if (isNotificationEligibleRole()) return true;
     if (typeof Swal !== 'undefined') {
       Swal.fire({
         icon: 'info',
-        title: 'เฉพาะแอดมินเท่านั้น',
-        text: 'ปุ่มทดสอบการแจ้งเตือนเปิดให้ใช้งานเฉพาะผู้ดูแลระบบ (Admin) เท่านั้นครับ',
-        timer: 2000,
+        title: 'ปิดการแจ้งเตือนสำหรับบทบาทครู',
+        text: 'การแจ้งเตือนผ่านแอปเปิดให้ใช้งานสำหรับผู้ดูแลและทีมงานทุกบทบาท (ยกเว้นครู) ครับ',
+        timer: 2200,
         showConfirmButton: false
       });
     }
@@ -12813,9 +12780,9 @@ const NotificationHub = (function () {
     return dispatchTestNotification_({
       testId,
       title: '🔔 ทดสอบการแจ้งเตือนแบบเรียลไทม์',
-      body: `ยิงทดสอบจาก ${deviceLabel} — เสียงเตือนและป้าย In-App เด้งเฉพาะผู้ดูแลระบบ (Admin) 100%`,
-      targetRoles: ['admin'],
-      targetLabel: 'Admin',
+      body: `ยิงทดสอบจาก ${deviceLabel} — เสียงเตือนและป้าย In-App ส่งถึงทุกบทบาท (ยกเว้นครู)`,
+      targetRoles: ALL_OPERATIONAL_ROLES.slice(),
+      targetLabel: 'ทุกบทบาท (ยกเว้นครู)',
       skipWebPush: false,
       triggerOS: true,
       allowSelfPushFallback: true
@@ -12831,7 +12798,7 @@ const NotificationHub = (function () {
     const testId = `FAC-TEST-${roleTag}-${Math.floor(1000 + Math.random() * 9000)}`;
     const customMsg = options && options.message ? String(options.message).trim() : '';
     const skipWebPush = Boolean(options && options.skipWebPush);
-    const sender = window.currentTeacher || localStorage.getItem('logged_teacher') || 'Admin';
+    const sender = window.currentTeacher || localStorage.getItem('logged_teacher') || 'ผู้ใช้งาน';
 
     const title = `🎯 [ทดสอบโรล: ${cfg.shortLabel}] ทดสอบแจ้งเตือน`;
     const body = customMsg || `ยิงทดสอบจาก ${sender} ถึงบทบาท ${cfg.label} (ตรวจสอบการกรองสิทธิ์ In-App & Web Push)`;
@@ -12843,7 +12810,7 @@ const NotificationHub = (function () {
       targetRoles: cfg.roles,
       targetLabel: cfg.shortLabel,
       skipWebPush,
-      triggerOS: cfg.roles.includes('admin') && (isStrictAdmin()),
+      triggerOS: matchesTargetRoles_(getCurrentRoleNormalized(), cfg.roles),
       allowSelfPushFallback: false
     });
   }
@@ -12909,7 +12876,7 @@ const NotificationHub = (function () {
       title: '🎯 ยิงทดสอบแจ้งเตือนตามโรล',
       html: `
         <div class="text-left space-y-3 mt-1">
-          <p class="text-xs text-slate-500">เลือกบทบาทเป้าหมายที่ต้องการทดสอบ (แจ้งเตือนจะเด้งเฉพาะอุปกรณ์ที่ล็อกอินด้วยโรลนั้นจริง)</p>
+          <p class="text-xs text-slate-500">เลือกบทบาทเป้าหมายที่ต้องการทดสอบ (เปิดใช้งานทุกบทบาท ยกเว้นครู)</p>
           <div>
             <label class="block text-[11px] font-bold text-slate-600 mb-1">ข้อความทดสอบเพิ่มเติม (ไม่บังคับ)</label>
             <input type="text" id="role-test-custom-msg" class="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="เช่น ทดสอบระบบแจ้งเตือนรอบเช้า...">
@@ -12922,7 +12889,7 @@ const NotificationHub = (function () {
             ${buttonsHtml}
           </div>
           <div class="pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
-            <span class="text-[10px] text-slate-400">สิทธิเฉพาะ Role: Admin เท่านั้น</span>
+            <span class="text-[10px] text-slate-400">เปิดใช้งานทุกบทบาท (ยกเว้น Teacher)</span>
             <button type="button" id="btn-clear-all-test-notifs" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors">
               <i class="fa-solid fa-broom mr-1"></i> ล้างแจ้งเตือนทดสอบทั้งหมด
             </button>
@@ -13075,6 +13042,9 @@ const NotificationHub = (function () {
 
   function initListener() {
     if (isListenerActive) return;
+    if (!isNotificationEligibleRole() || !hasFirebaseWriteAuth_()) {
+      return;
+    }
     if (!window.firestoreDb) {
       setTimeout(initListener, 400);
       return;
@@ -13372,10 +13342,15 @@ const NotificationHub = (function () {
 
   // ── 16. เริ่มการทำงาน (Init) ──────────────────────────────────────────────
   function init() {
+    updatePermissionUI();
+    if (!isNotificationEligibleRole()) {
+      stopListeners();
+      return;
+    }
+
     initListener();
     updateBadge();
     renderList();
-    updatePermissionUI();
 
     // ขอ / ต่ออายุ FCM Web Push Token อัตโนมัติหากผู้ใช้เคยให้สิทธิ์แล้ว
     if ('Notification' in window && Notification.permission === 'granted') {
@@ -13484,6 +13459,7 @@ const NotificationHub = (function () {
     checkNotificationPermission,
     updatePermissionUI,
     isStrictAdmin,
+    isNotificationEligibleRole,
     showDeviceNotification,
     testDeviceNotification,
     testRoleNotification,

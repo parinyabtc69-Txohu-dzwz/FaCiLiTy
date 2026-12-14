@@ -380,7 +380,7 @@ async function runRoleTestNotificationChecks() {
       };
     };
     const getEl = id => { if (!els.has(id)) els.set(id, mk(id)); return els.get(id); };
-    ['notif-permission-status', 'notif-admin-actions', 'toast-notification-container', 'notification-list', 'global-overdue-badge', 'dropdown-unread-count'].forEach(getEl);
+    ['notification-bell', 'notification-dropdown', 'notif-permission-status', 'notif-admin-actions', 'toast-notification-container', 'notification-list', 'global-overdue-badge', 'dropdown-unread-count'].forEach(getEl);
 
     const publishedDocs = {};
     const pushRequests = [];
@@ -456,28 +456,44 @@ async function runRoleTestNotificationChecks() {
     return { ctx, getEl, publishedDocs, pushRequests, swalCalls };
   };
 
-  // 1. Visibility: ONLY strict Admin sees test buttons (Supervisor with logged_admin='true', Tech, Teacher MUST NOT)
-  for (const nonAdmin of [
-    { role: 'Teacher' },
-    { role: 'Tech' },
+  // 1. Visibility & controls: ALL non-Teacher roles (Admin, Supervisor, Staff, Tech, AV, Executive) enabled; Teacher & logged-out DISABLED
+  for (const activeRole of [
+    { role: 'Admin', loggedAdmin: 'true' },
     { role: 'Supervisor', loggedAdmin: 'true', legacyUserRole: 'admin' },
-    { role: 'Executive' },
+    { role: 'Staff' },
+    { role: 'Tech' },
     { role: 'AV' },
-    { role: 'Staff' }
+    { role: 'Executive' }
   ]) {
-    const env = buildContext(nonAdmin);
-    assert.strictEqual(env.ctx.NotificationHub.isStrictAdmin(), false, `${nonAdmin.role} must NOT satisfy isStrictAdmin()`);
-    assert(env.getEl('notif-admin-actions').classList.contains('hidden'), `${nonAdmin.role} must keep #notif-admin-actions hidden`);
-    assert(!env.getEl('notif-permission-status').innerHTML.includes('ยิงทดสอบเตือน'), `${nonAdmin.role} must NOT render ยิงทดสอบเตือน button`);
-    assert.strictEqual(env.ctx.NotificationHub.testDeviceNotification(), false, `${nonAdmin.role} blocked from testDeviceNotification`);
-    assert.strictEqual(env.ctx.NotificationHub.testRoleNotification('tech'), false, `${nonAdmin.role} blocked from testRoleNotification`);
+    const env = buildContext(activeRole);
+    assert.strictEqual(env.ctx.NotificationHub.isNotificationEligibleRole(), true, `${activeRole.role} must be notification-eligible`);
+    assert(!env.getEl('notification-bell').classList.contains('hidden'), `${activeRole.role} must see #notification-bell`);
+    assert(!env.getEl('notif-admin-actions').classList.contains('hidden'), `${activeRole.role} must see #notif-admin-actions`);
+    assert(env.getEl('notif-permission-status').innerHTML.includes('ยิงทดสอบเตือน'), `${activeRole.role} must see ยิงทดสอบเตือน button`);
   }
 
-  // 2. Admin sees all test buttons & can fire role-targeted test (Tech)
+  // Teacher role MUST be completely blocked & UI hidden (no bell, no test controls, no triggers)
+  const teacherEnv = buildContext({ role: 'Teacher' });
+  assert.strictEqual(teacherEnv.ctx.NotificationHub.isNotificationEligibleRole(), false, 'Teacher must NOT be notification-eligible');
+  assert(teacherEnv.getEl('notification-bell').classList.contains('hidden'), 'Teacher must hide #notification-bell');
+  assert(teacherEnv.getEl('notif-admin-actions').classList.contains('hidden'), 'Teacher must hide #notif-admin-actions');
+  assert(!teacherEnv.getEl('notif-permission-status').innerHTML.includes('ยิงทดสอบเตือน'), 'Teacher must NOT render ยิงทดสอบเตือน button');
+  assert.strictEqual(teacherEnv.ctx.NotificationHub.testDeviceNotification(), false, 'Teacher blocked from testDeviceNotification');
+  assert.strictEqual(teacherEnv.ctx.NotificationHub.testRoleNotification('tech'), false, 'Teacher blocked from testRoleNotification');
+
+  // Guest / unauthenticated session must also be ineligible & silent
+  const guestEnv = buildContext({ role: '' });
+  guestEnv.ctx.currentEmail = '';
+  guestEnv.ctx.currentTeacher = '';
+  assert.strictEqual(guestEnv.ctx.NotificationHub.isNotificationEligibleRole(), false, 'Logged-out user must NOT be notification-eligible');
+
+  // 2. Any eligible role (e.g. Admin & Tech) can fire role-targeted test (Tech) and broadcast (All non-Teacher)
   const adminEnv = buildContext({ role: 'Admin', loggedAdmin: 'true' });
-  assert.strictEqual(adminEnv.ctx.NotificationHub.isStrictAdmin(), true, 'Admin satisfies isStrictAdmin()');
-  assert(!adminEnv.getEl('notif-admin-actions').classList.contains('hidden'), 'Admin sees #notif-admin-actions');
-  assert(adminEnv.getEl('notif-permission-status').innerHTML.includes('ยิงทดสอบเตือน'), 'Admin sees ยิงทดสอบเตือน button');
+  const supEnv = buildContext({ role: 'Supervisor', loggedAdmin: 'true' });
+  const staffEnv = buildContext({ role: 'Staff' });
+  const techEnv = buildContext({ role: 'Tech' });
+  const avEnv = buildContext({ role: 'AV' });
+  const execEnv = buildContext({ role: 'Executive' });
 
   const tid = adminEnv.ctx.NotificationHub.testRoleNotification('tech', { message: 'ทดสอบช่างเฉพาะจุด' });
   assert(tid && tid.startsWith('FAC-TEST-TECH-'), 'Role-targeted test ID includes role tag');
@@ -496,35 +512,42 @@ async function runRoleTestNotificationChecks() {
 
   // Verify skipWebPush option suppresses FCM call
   const prevPushCount = adminEnv.pushRequests.length;
-  adminEnv.ctx.NotificationHub.testRoleNotification('av', { skipWebPush: true });
+  techEnv.ctx.NotificationHub.testRoleNotification('av', { skipWebPush: true });
   await new Promise(r => setTimeout(r, 15));
-  assert.strictEqual(adminEnv.pushRequests.length, prevPushCount, 'skipWebPush=true must NOT trigger send_fcm_push');
+  assert.strictEqual(techEnv.pushRequests.length, 0, 'skipWebPush=true must NOT trigger send_fcm_push');
 
-  // 3. Recipient filtering on receiving clients: Tech accepts tech test, Teacher & Supervisor do NOT
-  const techEnv = buildContext({ role: 'Tech' });
-  const teacherEnv = buildContext({ role: 'Teacher' });
-  const supEnv = buildContext({ role: 'Supervisor', loggedAdmin: 'true' });
+  // 3. Recipient filtering on receiving clients: single-role test targets ONLY that role; Teacher always excluded
   assert.strictEqual(techEnv.ctx.NotificationHub.isTargetRecipient(pubValues[0]), true, 'Tech client receives Tech role test');
   assert.strictEqual(teacherEnv.ctx.NotificationHub.isTargetRecipient(pubValues[0]), false, 'Teacher client ignores Tech role test');
-  assert.strictEqual(supEnv.ctx.NotificationHub.isTargetRecipient(pubValues[0]), false, 'Supervisor client ignores Tech role test');
+  assert.strictEqual(supEnv.ctx.NotificationHub.isTargetRecipient(pubValues[0]), false, 'Supervisor client ignores Tech-only role test');
 
-  // Default admin-only test without targetRoles ONLY reaches Admin
-  const adminOnlyNotif = { ticketId: 'FAC-TEST-9999', isTest: true };
-  assert.strictEqual(adminEnv.ctx.NotificationHub.isTargetRecipient(adminOnlyNotif), true);
-  assert.strictEqual(supEnv.ctx.NotificationHub.isTargetRecipient(adminOnlyNotif), false);
-  assert.strictEqual(teacherEnv.ctx.NotificationHub.isTargetRecipient(adminOnlyNotif), false);
+  // testDeviceNotification() targets all 6 non-Teacher roles
+  const allNonTeacherBroadcastId = supEnv.ctx.NotificationHub.testDeviceNotification();
+  assert(allNonTeacherBroadcastId && allNonTeacherBroadcastId.startsWith('FAC-TEST-'), 'Supervisor can fire testDeviceNotification');
+  await new Promise(r => setTimeout(r, 15));
+  const broadcastDoc = Object.values(supEnv.publishedDocs)[0];
+  assert.deepStrictEqual(Array.from(broadcastDoc.targetRoles), ['admin', 'supervisor', 'staff', 'tech', 'av', 'executive']);
+  for (const env of [adminEnv, supEnv, staffEnv, techEnv, avEnv, execEnv]) {
+    assert.strictEqual(env.ctx.NotificationHub.isTargetRecipient(broadcastDoc), true, `${env.ctx.currentRole} receives non-Teacher broadcast`);
+  }
+  assert.strictEqual(teacherEnv.ctx.NotificationHub.isTargetRecipient(broadcastDoc), false, 'Teacher is excluded from broadcast');
+
+  // Default test without targetRoles reaches all non-Teacher roles except Teacher
+  const untargetedTestNotif = { ticketId: 'FAC-TEST-9999', isTest: true };
+  assert.strictEqual(adminEnv.ctx.NotificationHub.isTargetRecipient(untargetedTestNotif), true);
+  assert.strictEqual(supEnv.ctx.NotificationHub.isTargetRecipient(untargetedTestNotif), true);
+  assert.strictEqual(execEnv.ctx.NotificationHub.isTargetRecipient(untargetedTestNotif), true);
+  assert.strictEqual(teacherEnv.ctx.NotificationHub.isTargetRecipient(untargetedTestNotif), false);
 
   // 4. clearTestNotifications cleans up all isTest docs
   const cleared = await adminEnv.ctx.NotificationHub.clearTestNotifications();
-  assert(cleared >= 2 && Object.keys(adminEnv.publishedDocs).length === 0, 'clearTestNotifications removes test docs from Firestore');
+  assert(cleared >= 1 && Object.keys(adminEnv.publishedDocs).length === 0, 'clearTestNotifications removes test docs from Firestore');
 
-  // 5. Real-event routing parity: Chat & repair notifications carry targetRoles + tech + reporter email and reach all intended roles
-  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('building')), ['admin', 'supervisor', 'staff', 'tech']);
-  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('it')), ['admin', 'supervisor', 'staff', 'tech']);
-  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('av')), ['admin', 'supervisor', 'staff', 'av']);
-  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('av_repair')), ['admin', 'supervisor', 'staff', 'av']);
-  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('project')), ['admin', 'supervisor', 'staff', 'executive']);
-  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('building', 'ด่วนที่สุด')), ['admin', 'supervisor', 'staff', 'tech', 'executive']);
+  // 5. Real-event routing parity: all 6 non-Teacher roles receive operational alerts; Teacher receives NONE
+  const expectedOperationalRoles = ['admin', 'supervisor', 'staff', 'tech', 'av', 'executive'];
+  for (const t of ['building', 'it', 'av', 'av_repair', 'project', 'bug']) {
+    assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType(t)), expectedOperationalRoles);
+  }
 
   const chatPayload = {
     ticketId: 'BLD69-009',
@@ -536,7 +559,7 @@ async function runRoleTestNotificationChecks() {
     reporterName: 'ช่างเอ',
     senderName: 'ช่างเอ',
     ticketReporterName: 'ครูผู้แจ้ง',
-    targetRoles: ['admin', 'supervisor', 'staff', 'tech'],
+    targetRoles: expectedOperationalRoles,
     targetTechnician: 'ช่างเอ',
     targetTechEmail: 'tech@school.ac.th',
     targetUserEmail: 'teacher@school.ac.th'
@@ -545,37 +568,19 @@ async function runRoleTestNotificationChecks() {
   await new Promise(r => setTimeout(r, 15));
   const latestPush = adminEnv.pushRequests[adminEnv.pushRequests.length - 1];
   assert.strictEqual(latestPush.action, 'send_fcm_push');
-  assert.deepStrictEqual(Array.from(latestPush.filterOptions.targetRoles), ['admin', 'supervisor', 'staff', 'tech']);
+  assert.deepStrictEqual(Array.from(latestPush.filterOptions.targetRoles), expectedOperationalRoles);
   assert.strictEqual(latestPush.filterOptions.targetTech, 'ช่างเอ');
   assert.strictEqual(latestPush.filterOptions.targetTechEmail, 'tech@school.ac.th');
-  assert.strictEqual(latestPush.filterOptions.targetEmail, 'teacher@school.ac.th');
 
-  const avEnv = buildContext({ role: 'AV' });
-  const execEnv = buildContext({ role: 'Executive' });
-  const otherTeacherEnv = buildContext({ role: 'Teacher' });
-  // Make otherTeacherEnv use distinct email/name so only reporter teacher receives it
-  otherTeacherEnv.ctx.currentEmail = 'other.teacher@school.ac.th';
-  otherTeacherEnv.ctx.currentTeacher = 'ครูท่านอื่น';
+  for (const env of [adminEnv, supEnv, staffEnv, techEnv, avEnv, execEnv]) {
+    assert.strictEqual(env.ctx.NotificationHub.isTargetRecipient(chatPayload), true, `${env.ctx.currentRole} receives real notification`);
+  }
+  assert.strictEqual(teacherEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), false, 'Teacher NEVER receives in-app notification even if targetUserEmail matches');
 
-  assert.strictEqual(adminEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), true, 'Admin receives chat notification');
-  assert.strictEqual(supEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), true, 'Supervisor receives chat notification');
-  assert.strictEqual(techEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), true, 'Tech receives chat notification');
-  assert.strictEqual(teacherEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), true, 'Reporter Teacher receives chat reply');
-  assert.strictEqual(otherTeacherEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), false, 'Unrelated Teacher does NOT receive chat notification');
-  assert.strictEqual(avEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), false, 'AV does NOT receive building chat notification');
-  assert.strictEqual(execEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), false, 'Executive does NOT receive normal building chat notification');
+  const codeSrc = read('Code.gs');
+  assert(codeSrc.includes("pRole.includes('teacher')"), 'Code.gs sendFCMWebPush must explicitly skip Teacher tokens');
 
-  const urgentProjectPayload = {
-    ticketId: 'PRJ69-002',
-    taskType: 'project',
-    category: 'โครงการ',
-    targetRoles: ['admin', 'supervisor', 'staff', 'executive'],
-    targetUserEmail: 'teacher@school.ac.th',
-    priority: 'urgent'
-  };
-  assert.strictEqual(execEnv.ctx.NotificationHub.isTargetRecipient(urgentProjectPayload), true, 'Executive receives project notification');
-
-  console.log('PASS Role Test Controls: strict Admin-only visibility, role-targeted Firestore+FCM routing & cleanup');
+  console.log('PASS Role Test Controls: all 6 operational roles enabled, Teacher completely excluded (In-App + FCM)');
 }
 
 (async () => {
