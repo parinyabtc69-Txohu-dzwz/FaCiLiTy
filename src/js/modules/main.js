@@ -1596,7 +1596,10 @@ async function syncSessionUserFromFirestore() {
     if (!window.firestoreDb) return null;
 
     const userDoc = await withTimeout(window.firestoreDb.collection('users').doc(savedEmail).get(), 4500);
-    if (!userDoc || !userDoc.exists) return null;
+    if (!userDoc || !userDoc.exists) {
+      syncNotificationHubForSession_();
+      return null;
+    }
 
     const uData = userDoc.data() || {};
     const freshRole = String(uData.role || 'Teacher').trim() || 'Teacher';
@@ -1640,6 +1643,7 @@ async function syncSessionUserFromFirestore() {
       alertBox('info', 'อัปเดตระบบความปลอดภัย', 'กรุณาเข้าสู่ระบบด้วย Google ใหม่อีกครั้งเพื่อเชื่อมต่อสิทธิ์ Firebase Auth ครับ');
     } else {
       console.warn('syncSessionUserFromFirestore note:', err && err.message ? err.message : err);
+      syncNotificationHubForSession_();
     }
     return null;
   }
@@ -2700,7 +2704,7 @@ async function backgroundSubmitAndSync(payload, typeForFirebase, subject, detail
       targetRoles: targetRoles,
       priority: isUrgentTask ? 'urgent' : '',
       location: loc || ''
-    }).catch(() => { });
+    }).catch(err => console.warn('NotificationHub.publish warning:', err));
   }
 
   // 2. อัปโหลดไฟล์เข้า Drive และสำรองลง Google Sheets (GAS) ใน background
@@ -3956,8 +3960,18 @@ document.addEventListener('DOMContentLoaded', () => {
   const authInst = window.firebaseAuth;
   if (authInst && typeof authInst.onAuthStateChanged === 'function') {
     let didInitialSync = false;
-    authInst.onAuthStateChanged(() => {
+    authInst.onAuthStateChanged(fbUser => {
       if (didInitialSync) return;
+      if (!fbUser && localStorage.getItem('logged_email')) {
+        // รอให้ Firebase Auth โหลดเซสชันจาก IndexedDB ให้เสร็จก่อน หรือ fallback sync หลัง 1.5 วิ
+        setTimeout(() => {
+          if (!didInitialSync) {
+            didInitialSync = true;
+            syncSessionUserFromFirestore();
+          }
+        }, 1500);
+        return;
+      }
       didInitialSync = true;
       syncSessionUserFromFirestore();
     });

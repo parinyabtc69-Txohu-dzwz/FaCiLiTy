@@ -579,8 +579,101 @@ async function runRoleTestNotificationChecks() {
 
   const codeSrc = read('Code.gs');
   assert(codeSrc.includes("pRole.includes('teacher')"), 'Code.gs sendFCMWebPush must explicitly skip Teacher tokens');
+  assert(codeSrc.includes('parseLineTokenPool_') && codeSrc.includes('LINE API SKIPPED'), 'Code.gs must safely parse LINE token pools and log skipped/failed sends');
 
-  console.log('PASS Role Test Controls: all 6 operational roles enabled, Teacher completely excluded (In-App + FCM)');
+  // 6. Auth hydration race: init() before firebaseAuth.currentUser restores later via onAuthStateChanged
+  let lateAuthCb = null;
+  let fakeFbUser = null;
+  let lateListenerStarted = false;
+  const lateStorage = new Map([
+    ['logged_role', 'Tech'],
+    ['logged_teacher', 'ช่างทดสอบ'],
+    ['logged_email', 'tech.late@school.ac.th']
+  ]);
+  const lateCtx = {
+    console, setTimeout, clearTimeout, Date, Math, JSON, Array, Object, Promise, Error, Map, Set, RegExp, encodeURIComponent,
+    localStorage: {
+      getItem: k => (lateStorage.has(k) ? lateStorage.get(k) : null),
+      setItem: (k, v) => lateStorage.set(k, String(v)),
+      removeItem: k => lateStorage.delete(k)
+    },
+    navigator: { userAgent: 'Mozilla/5.0' },
+    document: { visibilityState: 'visible', getElementById: () => null, querySelectorAll: () => [], addEventListener() {} },
+    Notification: { permission: 'default' },
+    firebaseAuth: {
+      get currentUser() { return fakeFbUser; },
+      onAuthStateChanged(cb) { lateAuthCb = cb; }
+    },
+    firestoreDb: {
+      collection: () => ({
+        orderBy() { return this; },
+        limit() { return this; },
+        onSnapshot() { lateListenerStarted = true; return () => {}; }
+      })
+    },
+    currentRole: 'Tech',
+    currentEmail: 'tech.late@school.ac.th',
+    currentTeacher: 'ช่างทดสอบ'
+  };
+  lateCtx.window = lateCtx;
+  vm.createContext(lateCtx);
+  vm.runInContext(hubSrc, lateCtx, { filename: 'notification-hub.js' });
+  lateCtx.NotificationHub.init();
+  assert.strictEqual(lateListenerStarted, false, 'Must wait while firebaseAuth.currentUser is still null');
+  assert.strictEqual(typeof lateAuthCb, 'function', 'NotificationHub must bind onAuthStateChanged');
+  fakeFbUser = { email: 'tech.late@school.ac.th' };
+  lateAuthCb(fakeFbUser);
+  assert.strictEqual(lateListenerStarted, true, 'Listener must activate automatically once IndexedDB auth hydrates');
+
+  // 7. testLineNotification surfaces GAS lineResult errors instead of claiming fake success
+  let lineSwal = null;
+  const lineCtx = {
+    console, setTimeout, clearTimeout, Date, Math, JSON, Promise, Error, Map, Set, RegExp,
+    localStorage: { getItem: k => (k === 'logged_role' ? 'Admin' : (k === 'logged_email' ? 'a@b.com' : (k === 'logged_teacher' ? 'Admin' : null))), setItem() {}, removeItem() {} },
+    navigator: { userAgent: 'Mozilla/5.0' },
+    document: { getElementById: () => null, querySelectorAll: () => [], addEventListener() {} },
+    Swal: { showLoading() {}, fire: (opts) => { lineSwal = opts; return Promise.resolve({ isConfirmed: true }); } },
+    fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ status: 'success', lineResult: { ok: false, reason: 'NO_TOKENS', responses: ['NO_TOKENS'] } }) }),
+    currentRole: 'Admin', currentEmail: 'a@b.com', currentTeacher: 'Admin'
+  };
+  lineCtx.window = lineCtx;
+  vm.createContext(lineCtx);
+  vm.runInContext(hubSrc, lineCtx, { filename: 'notification-hub.js' });
+  const lineRes = await lineCtx.NotificationHub.testLineNotification();
+  assert.strictEqual(lineRes.ok, false);
+  assert.strictEqual(lineSwal.icon, 'warning', 'testLineNotification must warn when lineResult.ok is false');
+
+  // 8. Code.gs LINE pool parser + failover on 401/429 + missing token log
+  const lineGasLogs = [];
+  const fakeSheet = { getLastRow: () => 1, appendRow(r) { lineGasLogs.push(r); }, getRange: () => ({ setFontWeight: () => ({ setBackground() {} }) }) };
+  const lineGasEnv = {
+    Logger: { log() {} },
+    Utilities: { formatDate: () => '2026' },
+    Session: { getScriptTimeZone: () => 'Asia/Bangkok' },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => '' }) },
+    SpreadsheetApp: { openById: () => ({ getSheetByName: () => fakeSheet, insertSheet: () => fakeSheet }) },
+    UrlFetchApp: {
+      calls: [],
+      fetch(url, opts) {
+        this.calls.push(opts.headers.Authorization);
+        const code = this.calls.length === 1 ? 401 : 200;
+        return { getResponseCode: () => code, getContentText: () => (code === 200 ? '{}' : '{"message":"Authentication failed"}') };
+      }
+    }
+  };
+  vm.createContext(lineGasEnv);
+  vm.runInContext(codeSrc, lineGasEnv, { filename: 'Code.gs' });
+  assert.deepStrictEqual(Array.from(lineGasEnv.parseLineTokenPool_("['tok1',\n'tok2']")), ['tok1', 'tok2']);
+  const noTokRes = lineGasEnv.sendLineMessage('test', 'C1');
+  assert.strictEqual(noTokRes.ok, false);
+  assert.strictEqual(noTokRes.reason, 'NO_TOKENS');
+  assert(lineGasLogs.length === 1 && lineGasLogs[0][1] === 'LINE API SKIPPED', 'Missing tokens must still log a diagnostic row');
+  vm.runInContext("CONFIG.LINE_CHANNEL_ACCESS_TOKENS = ['tokBad', 'tokGood'];", lineGasEnv);
+  const failoverRes = lineGasEnv.fetchLineApiWithFailover('https://api.line.me/v2/bot/message/push', { to: 'C1', messages: [] });
+  assert.strictEqual(failoverRes.success, true);
+  assert.strictEqual(failoverRes.botIndex, 2, 'Failover must recover on Bot #2 when Bot #1 returns 401');
+
+  console.log('PASS Role Test Controls: all 6 operational roles enabled, Teacher excluded, auth hydration & LINE failover verified');
 }
 
 (async () => {

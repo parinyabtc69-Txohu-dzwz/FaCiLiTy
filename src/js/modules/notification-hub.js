@@ -33,6 +33,7 @@ const NotificationHub = (function () {
   let unsubNotifications = null;
   let unsubTickets = null;
   let hasBoundDocumentEvents = false;
+  let hasBoundAuthObserver = false;
   let audioContextInstance = null;
   let audioElementInstance = null;
 
@@ -1780,12 +1781,16 @@ const NotificationHub = (function () {
     }
 
     try {
+      const apiKeyVal = (typeof ResourceHubCore !== 'undefined' && ResourceHubCore.api && ResourceHubCore.api.apiKey)
+        ? ResourceHubCore.api.apiKey
+        : 'FACILITY_SECURE_API_v1';
       const url = (typeof scriptURL !== 'undefined') ? scriptURL : 'https://script.google.com/macros/s/AKfycbyMZhZ6AftlGNqrcu15xKGXjIxq9zPCaJZbJooi9qBykjT4pjA71mQpn1kfz8-qyaiaLg/exec';
       const testId = 'TEST-' + Math.floor(1000 + Math.random() * 9000);
-      await fetch(url, {
+      const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({
+          apiKey: apiKeyVal,
           action: 'notify_chat',
           ticketId: testId,
           senderName: window.currentTeacher || 'เต้าหู้ ปริญญา',
@@ -1794,6 +1799,28 @@ const NotificationHub = (function () {
           message: '🔔 ทดสอบส่งเสียงและแจ้งเตือนเข้าโทรศัพท์ผ่าน LINE กลุ่ม FaCiLiTy สำเร็จเรียบร้อย (ดังและสั่นแม้พับหน้าจอ 100%)'
         })
       });
+      const rawText = await res.text();
+      let json = null;
+      try { json = rawText ? JSON.parse(rawText) : null; } catch (_) {}
+      const lineRes = json && json.lineResult ? json.lineResult : null;
+      if (!res.ok || (json && json.status === 'error')) {
+        throw new Error((json && json.message) || (`HTTP ${res.status}`));
+      }
+      if (lineRes && lineRes.ok === false) {
+        const detailMsg = lineRes.reason === 'NO_TOKENS'
+          ? 'ไม่พบ LINE Bot Token ใน Google Apps Script (Script Properties: LINE_CHANNEL_ACCESS_TOKENS / LINE_CHANNEL_ACCESS_TOKEN)'
+          : (lineRes.reason === 'NO_TARGETS'
+            ? 'ยังไม่ได้เปิดส่งเข้ากลุ่ม LINE (ตรวจสอบ ENABLE_LINE_GROUP_NOTIFY = true และ ACTIVE_LINE_GROUP_ID)'
+            : ((Array.isArray(lineRes.responses) && lineRes.responses.join(' | ')) || lineRes.reason || 'LINE API ส่งไม่สำเร็จ'));
+        if (typeof Swal !== 'undefined') {
+          Swal.fire({
+            icon: 'warning',
+            title: 'ส่งเข้า LINE ไม่สำเร็จ',
+            text: detailMsg
+          });
+        }
+        return lineRes;
+      }
       if (typeof Swal !== 'undefined') {
         Swal.fire({
           icon: 'success',
@@ -1803,14 +1830,16 @@ const NotificationHub = (function () {
           showConfirmButton: false
         });
       }
+      return json || { status: 'success' };
     } catch (e) {
       if (typeof Swal !== 'undefined') {
         Swal.fire({
-          icon: 'info',
-          title: 'ส่งคำขอแล้ว',
-          text: 'ส่งแจ้งเตือนเข้า LINE เรียบร้อยครับ'
+          icon: 'error',
+          title: 'เชื่อมต่อส่ง LINE ไม่สำเร็จ',
+          text: (e && e.message) ? e.message : 'ไม่สามารถติดต่อ Google Apps Script ได้ กรุณาลองใหม่อีกครั้ง'
         });
       }
+      return { status: 'error', message: e && e.message ? e.message : 'Network error' };
     }
   }
 
@@ -2171,8 +2200,29 @@ const NotificationHub = (function () {
     testDeviceNotification();
   }
 
+  function bindAuthObserver_() {
+    if (hasBoundAuthObserver) return;
+    const authInst = (typeof window !== 'undefined' && window.firebaseAuth) || null;
+    if (!authInst || typeof authInst.onAuthStateChanged !== 'function') return;
+    hasBoundAuthObserver = true;
+    authInst.onAuthStateChanged(user => {
+      updatePermissionUI();
+      if (user && isNotificationEligibleRole()) {
+        initListener();
+        updateBadge();
+        renderList();
+        if ('Notification' in window && Notification.permission === 'granted') {
+          requestFCMToken();
+        }
+      } else if (!user && !hasFirebaseWriteAuth_()) {
+        stopListeners();
+      }
+    });
+  }
+
   // ── 16. เริ่มการทำงาน (Init) ──────────────────────────────────────────────
   function init() {
+    bindAuthObserver_();
     updatePermissionUI();
     if (!isNotificationEligibleRole()) {
       stopListeners();
