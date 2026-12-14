@@ -82,11 +82,13 @@ function runStaticChecks() {
   const serverSrc = read('server.js');
   assert(serverSrc.includes('isBlockedPath') && serverSrc.includes('BASE_DIR + path.sep'), 'server.js must enforce path traversal and sensitive-file guard');
 
-  // 6. Dead legacy tables removed from main.js
+  // 6. Dead legacy tables removed from main.js & 8-hour forced auto-logout removed
   const mainSrc = read('src/js/modules/main.js');
   for (const deadSym of ['loadAdminTable(', 'renderRepairTable', 'renderAVTable', 'loadAdvancedTasks(', 'renderAdvTable(']) {
     assert(!mainSrc.includes(deadSym), `Deprecated table code still in main.js: ${deadSym}`);
   }
+  assert(!mainSrc.includes('SESSION_EXPIRY_MS') && !mainSrc.includes('checkSessionExpiry'), '8-hour auto-logout must remain disabled in main.js');
+  assert(!indexHtml.includes('SESSION_EXPIRY_MS') && !indexHtml.includes('checkSessionExpiry'), '8-hour auto-logout must remain disabled in compiled index.html');
 
   // 7. firestore.rules covers all required collections & denies wildcard fallback
   const rules = read('firestore.rules');
@@ -286,7 +288,34 @@ async function runFirebaseAuthAndSessionTests() {
   await ctx.syncSessionUserFromFirestore();
   assert.strictEqual(storage.get('logged_email') || '', '', 'Legacy pre-Auth session must prompt re-login on permission-denied');
 
-  console.log('PASS Auth & Session Tests: signInWithCredential, live Firestore role sync, idToken propagation, ban kick, legacy session recovery');
+  // Test 7: Persistent session survives > 8 hours (e.g. 30 days) without forced logout, while stale timestamp is cleaned
+  const persistStorage = new Map([
+    ['logged_teacher', 'ครูทดสอบถาวร'],
+    ['logged_role', 'Teacher'],
+    ['logged_email', 'persist@school.ac.th'],
+    ['session_login_time', String(Date.now() - 30 * 24 * 60 * 60 * 1000)],
+  ]);
+  const persistCtx = {
+    ...ctx,
+    localStorage: {
+      getItem: k => (persistStorage.has(k) ? persistStorage.get(k) : null),
+      setItem: (k, v) => persistStorage.set(k, String(v)),
+      removeItem: k => persistStorage.delete(k),
+    },
+    document: {
+      getElementById: getEl,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+  };
+  persistCtx.window = persistCtx;
+  vm.createContext(persistCtx);
+  vm.runInContext(mainSrc, persistCtx, { filename: 'main.js' });
+  assert.strictEqual(persistCtx.currentTeacher, 'ครูทดสอบถาวร', 'Session must remain logged in after > 8 hours');
+  assert.strictEqual(persistStorage.get('logged_teacher'), 'ครูทดสอบถาวร', 'localStorage logged_teacher must remain intact');
+  assert.strictEqual(persistStorage.has('session_login_time'), false, 'Legacy session_login_time key should be cleaned up');
+
+  console.log('PASS Auth & Session Tests: signInWithCredential, live Firestore role sync, idToken propagation, ban kick, legacy recovery, persistent login (>8h)');
 }
 
 async function runServerGuardTest() {

@@ -69,19 +69,13 @@ const REPAIR_DRIVE_FOLDER_ID = '1tkOHFwH4MC-eA_eNLThTcLVF3CRHQUXT';
 // ==========================================
 // 2. ระบบรักษาความปลอดภัยและการเข้าสู่ระบบ (Security & Session)
 // ==========================================
-// 🔒 SESSION CONFIG: ตั้งค่าเวลาและการล็อกบัญชีหากเข้าสู่ระบบผิดพลาด
-const SESSION_EXPIRY_MS = 8 * 60 * 60 * 1000; // ออกจากระบบหลังจาก 8 ชั่วโมง
+// 🔒 SECURITY CONFIG: ไม่จำกัดเวลาล็อกเอาต์อัตโนมัติ (คงสถานะเข้าสู่ระบบจนกว่าผู้ใช้จะกดออกจากระบบเอง)
+// ตั้งค่าการล็อกบัญชีชั่วคราวหากกรอกรหัสผ่านผิดติดต่อกัน
 const MAX_LOGIN_ATTEMPTS = 5;                  // ล็อกหลังผิด 5 ครั้ง
 const LOCKOUT_MS = 15 * 60 * 1000;             // ล็อก 15 นาที
 
-// 🔒 ตรวจสอบ Session Expiry: ฟังก์ชันทำงานอัตโนมัติเพื่อล้างข้อมูล Session หากผู้ใช้ออนไลน์นานเกินกำหนด
-(function checkSessionExpiry() {
-  const loginTime = localStorage.getItem('session_login_time');
-  if (loginTime && (Date.now() - parseInt(loginTime, 10)) > SESSION_EXPIRY_MS) {
-    ['logged_teacher', 'logged_role', 'logged_email', 'logged_admin', 'session_login_time'].forEach(k => localStorage.removeItem(k));
-    console.warn('🔒 Session หมดอายุ — ล้างข้อมูล Session เรียบร้อย');
-  }
-})();
+// ล้างคีย์เวลาเก่าจากเวอร์ชันก่อนหน้า (หากมี) โดยไม่ล้างข้อมูลการเข้าสู่ระบบของผู้ใช้
+try { localStorage.removeItem('session_login_time'); } catch (_) {}
 
 // 🔒 XSS Sanitizer: กรองโค้ดอันตราย (HTML/JS) ออกจากข้อมูลก่อนนำไปแสดงผลบนหน้าเว็บ เพื่อป้องกันการถูกแฮก
 function sanitizeHtml(str) {
@@ -1209,7 +1203,6 @@ function handleLiffLogin() {
         localStorage.setItem('logged_email', currentEmail);
         if (isAdminLoggedIn) localStorage.setItem('logged_admin', 'true');
         else localStorage.removeItem('logged_admin');
-        localStorage.setItem('session_login_time', Date.now().toString());
 
         updateSessionUI();
         if (typeof NotificationHub !== 'undefined') {
@@ -1490,7 +1483,6 @@ function finalizeLogin(name, role, email) {
   localStorage.setItem('logged_email', currentEmail);
   if (isAdminLoggedIn) localStorage.setItem('logged_admin', 'true');
   else localStorage.removeItem('logged_admin');
-  localStorage.setItem('session_login_time', Date.now().toString());
 
   updateSessionUI();
   // ดึงข้อมูลหลักใน background ทันที เพื่อให้ Dashboard โหลดเร็วขึ้น
@@ -3758,7 +3750,6 @@ function localDevLogin(name, role, email) {
   localStorage.setItem('logged_email', currentEmail);
   if (isAdminLoggedIn) localStorage.setItem('logged_admin', 'true');
   else localStorage.removeItem('logged_admin');
-  localStorage.setItem('session_login_time', Date.now().toString());
 
   updateSessionUI();
   if (isAdminLoggedIn) prefetchAllData();

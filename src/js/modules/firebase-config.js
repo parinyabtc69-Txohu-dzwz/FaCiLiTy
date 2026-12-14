@@ -43,6 +43,17 @@ function initFirebase() {
     firestoreDb = firebase.firestore();
     firebaseStorage = firebase.storage();
     firebaseAuth = firebase.auth();
+    try {
+      if (
+        firebase.auth &&
+        firebase.auth.Auth &&
+        firebase.auth.Auth.Persistence &&
+        firebase.auth.Auth.Persistence.LOCAL &&
+        typeof firebaseAuth.setPersistence === 'function'
+      ) {
+        firebaseAuth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
+      }
+    } catch (_) {}
     
     // Attach to window for global access (some modules like track.js use window.firestoreDb)
     window.firebaseApp = firebaseApp;
