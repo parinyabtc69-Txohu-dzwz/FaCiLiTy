@@ -49,11 +49,13 @@ function runStaticChecks() {
   assert(indexHtml.includes('openRoleTestModal()'), 'Compiled HTML must expose Admin role-test button');
   assert(indexHtml.includes('NotificationHub.testLineNotification()'), 'Admin LINE test button must remain available');
   const lineJoinMatch = indexHtml.match(/<div[^>]*id="line-group-join-wrapper"[^>]*>/);
-  assert(lineJoinMatch && /\bhidden\b/.test(lineJoinMatch[0]) && !/\bflex\b/.test(lineJoinMatch[0]), 'LINE group join wrapper must remain hidden without flex override');
+  assert(lineJoinMatch && !/\bhidden\b/.test(lineJoinMatch[0]) && /\bflex\b/.test(lineJoinMatch[0]), 'LINE group join wrapper must be visible with flex layout');
   assert(indexHtml.includes('id="line-browser-alert"'), 'In-app browser LINE detection alert must remain available');
   const slideHtml = read('สไลด์คู่มือการใช้งานและนำเสนอ_FaCiLiTy_v1.0.html');
   const slideLineReplica = slideHtml.match(/<div[^>]*id="slide-line-group-join-replica"[^>]*>/);
-  assert(slideLineReplica && /\bhidden\b/.test(slideLineReplica[0]) && !/\bflex\b/.test(slideLineReplica[0]), 'Slide 4 LINE group replica must remain hidden without flex override');
+  assert(slideLineReplica && !/\bhidden\b/.test(slideLineReplica[0]) && /\bflex\b/.test(slideLineReplica[0]), 'Slide 4 LINE group replica must be visible with flex layout');
+  const codeGsSrc = read('Code.gs');
+  assert(codeGsSrc.includes('targetTechEmail') && codeGsSrc.includes('notifyReporter'), 'Code.gs must support targetTechEmail FCM routing and reporter LINE DM notifications');
   assert(!indexHtml.includes('submitTrackModal') && !indexHtml.includes('closeTrackModal'), 'Orphan trackTicketModal must be removed');
 
   // 3. build.js has no non-existent loadOrder entries
@@ -515,6 +517,63 @@ async function runRoleTestNotificationChecks() {
   // 4. clearTestNotifications cleans up all isTest docs
   const cleared = await adminEnv.ctx.NotificationHub.clearTestNotifications();
   assert(cleared >= 2 && Object.keys(adminEnv.publishedDocs).length === 0, 'clearTestNotifications removes test docs from Firestore');
+
+  // 5. Real-event routing parity: Chat & repair notifications carry targetRoles + tech + reporter email and reach all intended roles
+  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('building')), ['admin', 'supervisor', 'staff', 'tech']);
+  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('it')), ['admin', 'supervisor', 'staff', 'tech']);
+  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('av')), ['admin', 'supervisor', 'staff', 'av']);
+  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('av_repair')), ['admin', 'supervisor', 'staff', 'av']);
+  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('project')), ['admin', 'supervisor', 'staff', 'executive']);
+  assert.deepStrictEqual(Array.from(adminEnv.ctx.NotificationHub.getTargetRolesForTaskType('building', 'ด่วนที่สุด')), ['admin', 'supervisor', 'staff', 'tech', 'executive']);
+
+  const chatPayload = {
+    ticketId: 'BLD69-009',
+    taskType: 'chat',
+    ticketType: 'building',
+    category: 'แชท',
+    title: '💬 ข้อความใหม่ในงาน #BLD69-009',
+    body: 'ช่างเอ: กำลังเข้าไปตรวจสอบครับ',
+    reporterName: 'ช่างเอ',
+    senderName: 'ช่างเอ',
+    ticketReporterName: 'ครูผู้แจ้ง',
+    targetRoles: ['admin', 'supervisor', 'staff', 'tech'],
+    targetTechnician: 'ช่างเอ',
+    targetTechEmail: 'tech@school.ac.th',
+    targetUserEmail: 'teacher@school.ac.th'
+  };
+  await adminEnv.ctx.NotificationHub.publish(chatPayload);
+  await new Promise(r => setTimeout(r, 15));
+  const latestPush = adminEnv.pushRequests[adminEnv.pushRequests.length - 1];
+  assert.strictEqual(latestPush.action, 'send_fcm_push');
+  assert.deepStrictEqual(Array.from(latestPush.filterOptions.targetRoles), ['admin', 'supervisor', 'staff', 'tech']);
+  assert.strictEqual(latestPush.filterOptions.targetTech, 'ช่างเอ');
+  assert.strictEqual(latestPush.filterOptions.targetTechEmail, 'tech@school.ac.th');
+  assert.strictEqual(latestPush.filterOptions.targetEmail, 'teacher@school.ac.th');
+
+  const avEnv = buildContext({ role: 'AV' });
+  const execEnv = buildContext({ role: 'Executive' });
+  const otherTeacherEnv = buildContext({ role: 'Teacher' });
+  // Make otherTeacherEnv use distinct email/name so only reporter teacher receives it
+  otherTeacherEnv.ctx.currentEmail = 'other.teacher@school.ac.th';
+  otherTeacherEnv.ctx.currentTeacher = 'ครูท่านอื่น';
+
+  assert.strictEqual(adminEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), true, 'Admin receives chat notification');
+  assert.strictEqual(supEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), true, 'Supervisor receives chat notification');
+  assert.strictEqual(techEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), true, 'Tech receives chat notification');
+  assert.strictEqual(teacherEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), true, 'Reporter Teacher receives chat reply');
+  assert.strictEqual(otherTeacherEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), false, 'Unrelated Teacher does NOT receive chat notification');
+  assert.strictEqual(avEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), false, 'AV does NOT receive building chat notification');
+  assert.strictEqual(execEnv.ctx.NotificationHub.isTargetRecipient(chatPayload), false, 'Executive does NOT receive normal building chat notification');
+
+  const urgentProjectPayload = {
+    ticketId: 'PRJ69-002',
+    taskType: 'project',
+    category: 'โครงการ',
+    targetRoles: ['admin', 'supervisor', 'staff', 'executive'],
+    targetUserEmail: 'teacher@school.ac.th',
+    priority: 'urgent'
+  };
+  assert.strictEqual(execEnv.ctx.NotificationHub.isTargetRecipient(urgentProjectPayload), true, 'Executive receives project notification');
 
   console.log('PASS Role Test Controls: strict Admin-only visibility, role-targeted Firestore+FCM routing & cleanup');
 }

@@ -1524,6 +1524,9 @@ function handleGlobalLogout() {
   localStorage.removeItem('local_dev_bypass');
   try { sessionStorage.removeItem('facility_google_id_token'); } catch (_) {}
   window.currentGoogleIdToken = '';
+  if (window.NotificationHub && typeof window.NotificationHub.unregisterFCMProfile === 'function') {
+    window.NotificationHub.unregisterFCMProfile();
+  }
   try {
     const authInst = window.firebaseAuth || (typeof firebase !== 'undefined' && typeof firebase.auth === 'function' ? firebase.auth() : null);
     if (authInst && typeof authInst.signOut === 'function') {
@@ -1539,9 +1542,6 @@ function handleGlobalLogout() {
   window.currentEmail = '';
   window.currentRole = '';
   if (window.NotificationHub) {
-    if (typeof window.NotificationHub.unregisterFCMProfile === 'function') {
-      window.NotificationHub.unregisterFCMProfile();
-    }
     if (typeof window.NotificationHub.stopListeners === 'function') {
       window.NotificationHub.stopListeners();
     }
@@ -1606,6 +1606,11 @@ async function syncSessionUserFromFirestore() {
 
     if (changed) {
       updateSessionUI();
+      if (window.NotificationHub) {
+        if (typeof window.NotificationHub.refreshTokenProfile === 'function') window.NotificationHub.refreshTokenProfile();
+        if (typeof window.NotificationHub.updateBadge === 'function') window.NotificationHub.updateBadge();
+        if (typeof window.NotificationHub.renderList === 'function') window.NotificationHub.renderList();
+      }
     } else if (window.NotificationHub && typeof window.NotificationHub.updatePermissionUI === 'function') {
       window.NotificationHub.updatePermissionUI();
     }
@@ -2211,6 +2216,21 @@ async function openBugReportModal(page) {
       const writePromise = window.firestoreDb.collection('bug_reports').doc(bugId).set(bugDoc);
       await (typeof window.withTimeout === 'function' ? window.withTimeout(writePromise, 8000) : writePromise);
       try { localStorage.setItem('bugs_migrated_v2', '1'); } catch (_) { }
+      if (typeof NotificationHub !== 'undefined' && typeof NotificationHub.publish === 'function') {
+        const bugRoles = (typeof NotificationHub.getTargetRolesForTaskType === 'function')
+          ? NotificationHub.getTargetRolesForTaskType('bug')
+          : ['admin', 'supervisor', 'staff'];
+        NotificationHub.publish({
+          ticketId: bugId,
+          taskType: 'bug',
+          category: 'แจ้งปัญหา',
+          title: `🐞 พบปัญหาในระบบ (${v.page})`,
+          body: `${v.issue} — โดย ${v.reporter}`,
+          reporterName: v.reporter,
+          reporterEmail: bugDoc.reporterEmail,
+          targetRoles: bugRoles
+        }).catch(() => {});
+      }
       post({ action: 'report_bug', bugId, ...v }).catch(e => console.warn('Background GAS bug notify error:', e));
     } else {
       await post({ action: 'report_bug', bugId, ...v });
@@ -2645,6 +2665,10 @@ async function backgroundSubmitAndSync(payload, typeForFirebase, subject, detail
     const isProject = typeForFirebase === 'project';
     const isAV = typeForFirebase === 'av';
     const isIT = typeForFirebase === 'it';
+    const isUrgentTask = /ด่วน|urgent/i.test(payload.urgency || '');
+    const targetRoles = (typeof NotificationHub.getTargetRolesForTaskType === 'function')
+      ? NotificationHub.getTargetRolesForTaskType(typeForFirebase, payload.urgency || '')
+      : ['admin', 'supervisor', 'staff', (isProject ? 'executive' : (isAV ? 'av' : 'tech'))];
     const notifTitle = isProject
       ? `📋 เสนอโครงการใหม่ #${ticketId}`
       : (isAV ? `🎤 งานโสตทัศนูปกรณ์ใหม่ #${ticketId}` : (isIT ? `💻 แจ้งซ่อมไอทีใหม่ #${ticketId}` : `🛠️ มีงานแจ้งซ่อมใหม่ #${ticketId}`));
@@ -2656,6 +2680,8 @@ async function backgroundSubmitAndSync(payload, typeForFirebase, subject, detail
       body: `${subject || 'รายการใหม่'}${loc ? ` (${loc})` : ''} — โดย ${reporter || 'ผู้แจ้ง'}`,
       reporterName: reporter || '',
       reporterEmail: reporterEmailVal,
+      targetRoles: targetRoles,
+      priority: isUrgentTask ? 'urgent' : '',
       location: loc || ''
     }).catch(() => { });
   }

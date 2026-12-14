@@ -49,7 +49,7 @@ const FirebaseChat = {
 
   // ส่งข้อความ
   // roomId = รหัสห้องแชท (chatId) / ticketId = รหัสงานสำหรับแจ้งเตือน LINE (ถ้าไม่ส่งมาใช้ roomId)
-  send: async function(roomId, senderName, role, message, attachmentUrl = '', ticketId = roomId) {
+  send: async function(roomId, senderName, role, message, attachmentUrl = '', ticketId = roomId, meta = {}) {
     const db = window.firestoreDb || (typeof firestoreDb !== 'undefined' ? firestoreDb : null);
     if (!db) throw new Error("Firebase is not initialized");
     
@@ -72,16 +72,36 @@ const FirebaseChat = {
 
     await db.collection('chats').doc(roomId).collection('messages').add(msgData);
 
-    // ยิงแจ้งเตือน Real-time In-App Notification ทันที
+    const routingMeta = (meta && typeof meta === 'object') ? meta : {};
+    const ticketType = routingMeta.taskType || routingMeta.ticketType || 'building';
+    const targetRoles = Array.isArray(routingMeta.targetRoles) && routingMeta.targetRoles.length > 0
+      ? routingMeta.targetRoles
+      : (typeof NotificationHub !== 'undefined' && typeof NotificationHub.getTargetRolesForTaskType === 'function'
+          ? NotificationHub.getTargetRolesForTaskType(ticketType, routingMeta.urgency)
+          : ['admin', 'supervisor', 'staff', 'tech']);
+    const targetTech = routingMeta.targetTechnician || '';
+    const targetTechEmail = routingMeta.targetTechEmail || '';
+    const targetUserEmail = routingMeta.targetUserEmail || '';
+    const ticketReporterName = routingMeta.ticketReporterName || '';
+
+    // ยิงแจ้งเตือน Real-time In-App Notification + Web Push ทันทีให้ผู้เกี่ยวข้องครบทุกคน
     try {
       if (typeof NotificationHub !== 'undefined' && typeof NotificationHub.publish === 'function') {
         NotificationHub.publish({
           ticketId: ticketId,
           taskType: 'chat',
+          ticketType: ticketType,
           category: 'แชท',
           title: `💬 ข้อความใหม่ในงาน #${ticketId}`,
           body: `${senderName}: ${message || (attachmentUrl ? '[รูปภาพแนบ]' : 'มีข้อความใหม่')}`,
-          reporterName: senderName
+          reporterName: senderName,
+          senderName: senderName,
+          ticketReporterName: ticketReporterName,
+          targetRoles: targetRoles,
+          targetTechnician: targetTech,
+          targetTechEmail: targetTechEmail,
+          targetUserEmail: targetUserEmail,
+          priority: routingMeta.priority || ''
         });
       }
     } catch (notifErr) {
@@ -102,7 +122,13 @@ const FirebaseChat = {
             senderName: senderName,
             role: role,
             message: message,
-            attachmentUrl: attachmentUrl
+            attachmentUrl: attachmentUrl,
+            taskType: ticketType,
+            taskTitle: routingMeta.taskTitle || '',
+            technician: targetTech,
+            technicianEmail: targetTechEmail,
+            reporter: ticketReporterName,
+            reporterEmail: targetUserEmail
           }).catch(err => console.warn('LINE chat notification warning:', err));
         }
       }

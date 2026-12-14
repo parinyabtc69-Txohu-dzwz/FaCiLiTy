@@ -1006,6 +1006,40 @@ const NotificationHub = (function () {
     return getCurrentRoleNormalized() === 'admin';
   }
 
+  function getTargetRolesForTaskType(taskType, urgency = '') {
+    const t = String(taskType || '').toLowerCase().trim();
+    const roles = ['admin', 'supervisor', 'staff'];
+    if (t === 'project' || t.includes('โครงการ')) {
+      roles.push('executive');
+    } else if (t === 'av' || t === 'av_repair' || t === 'av-repair' || t.includes('โสต')) {
+      roles.push('av');
+    } else if (t === 'bug' || t === 'admin') {
+      // Admin / Supervisor / Staff only
+    } else {
+      roles.push('tech');
+    }
+    if (/ด่วน|urgent/i.test(String(urgency || '')) && !roles.includes('executive')) {
+      roles.push('executive');
+    }
+    return roles;
+  }
+
+  function matchesTargetRoles_(userRoleStr, targetRoles) {
+    if (!Array.isArray(targetRoles) || targetRoles.length === 0) return false;
+    const role = String(userRoleStr || '').trim().toLowerCase();
+    if (!role) return false;
+    return targetRoles.some(raw => {
+      const r = String(raw || '').trim().toLowerCase();
+      if (!r) return false;
+      if (role === r || role.includes(r)) return true;
+      if (r === 'admin' && role.includes('ผู้ดูแล')) return true;
+      if (r === 'tech' && role.includes('ช่าง')) return true;
+      if (r === 'av' && role.includes('โสต')) return true;
+      if (r === 'executive' && role.includes('ผู้บริหาร')) return true;
+      return false;
+    });
+  }
+
   function isTargetRecipient(item) {
     if (!item) return false;
 
@@ -1048,7 +1082,12 @@ const NotificationHub = (function () {
       return true;
     }
 
-    const type = (item.taskType || item.category || '').toLowerCase();
+    // 2.5 หากรายการระบุ targetRoles ชัดเจน (เช่น งานใหม่, แชท, ปิดงาน) ให้ส่งตรงตามโรลเป้าหมาย
+    if (Array.isArray(item.targetRoles) && item.targetRoles.length > 0) {
+      if (matchesTargetRoles_(userRole, item.targetRoles)) return true;
+    }
+
+    const type = (item.ticketType || item.taskType || item.category || '').toLowerCase();
 
     // 3. ผู้บริหาร (Executive) รับเฉพาะงานโครงการระยะยาว (Project) ที่ต้องอนุมัติ หรืองานประกาศด่วน
     if (userRole.includes('executive') || userRole.includes('ผู้บริหาร')) {
@@ -1058,8 +1097,10 @@ const NotificationHub = (function () {
 
     // 4. ช่างเทคนิค (Tech) รับงานอาคาร, งานไฟฟ้า/ประปา, และงานไอที หรือรายการที่ตนเองถูกมอบหมาย
     if (userRole.includes('tech') || userRole.includes('ช่าง')) {
+      const techEmail = (item.targetTechEmail || item.technicianEmail || '').toLowerCase().trim();
+      if (userEmail && techEmail && techEmail === userEmail) return true;
       const techName = (item.targetTechnician || item.technician || '').toLowerCase().trim();
-      if (userName && techName && (techName === userName || techName.includes(userName))) return true;
+      if (userName && techName && (techName === userName || techName.includes(userName) || (techName.length >= 2 && userName.includes(techName)))) return true;
       if (type.includes('repair') || type.includes('building') || type.includes('it') || type.includes('อาคาร') || type.includes('ไอที')) {
         return true;
       }
@@ -1067,6 +1108,8 @@ const NotificationHub = (function () {
 
     // 5. เจ้าหน้าที่โสตฯ (AV) รับเฉพาะงานขอยืม-คืนอุปกรณ์โสตฯ และงานแจ้งซ่อมอุปกรณ์โสตฯ
     if (userRole.includes('av') || userRole.includes('โสต')) {
+      const techEmail = (item.targetTechEmail || item.technicianEmail || '').toLowerCase().trim();
+      if (userEmail && techEmail && techEmail === userEmail) return true;
       if (type.includes('av') || type.includes('โสต')) return true;
     }
 
@@ -1074,7 +1117,7 @@ const NotificationHub = (function () {
     const targetEmail = (item.targetUserEmail || item.reporterEmail || '').toLowerCase().trim();
     if (userEmail && targetEmail && targetEmail === userEmail) return true;
 
-    const repName = (item.reporterName || item.reporter || item.borrower || '').toLowerCase().trim();
+    const repName = (item.ticketReporterName || (isChatNotification(item) ? '' : (item.reporterName || item.reporter || item.borrower)) || '').toLowerCase().trim();
     if (userName && userName.length >= 2 && repName && (repName === userName || repName.includes(userName))) {
       return true;
     }
@@ -1444,12 +1487,20 @@ const NotificationHub = (function () {
     }
   }
 
-  // ปลดบทบาทของ Token เมื่อผู้ใช้ล็อกเอาต์
+  // ลบ Token ของอุปกรณ์ออกจาก Firestore เมื่อผู้ใช้ล็อกเอาต์ (กันเด้งแจ้งเตือนค้างบนเครื่องเดิม)
   function unregisterFCMProfile() {
     const token = currentFcmToken || localStorage.getItem('facility_fcm_token');
-    if (token) {
-      saveFCMTokenToFirestore(token);
-    }
+    if (!token || !window.firestoreDb) return;
+    try {
+      const authInst = window.firebaseAuth || null;
+      if (!authInst || !authInst.currentUser) return;
+      const safeTokenId = token.replace(/[^a-zA-Z0-9_-]/g, '_').substring(0, 80);
+      const colRef = window.firestoreDb.collection('fcm_tokens');
+      const docRef = colRef && typeof colRef.doc === 'function' ? colRef.doc(safeTokenId) : null;
+      if (docRef && typeof docRef.delete === 'function') {
+        Promise.resolve(docRef.delete()).catch(() => { });
+      }
+    } catch (_) { }
   }
 
   // ── 11.3 ดักฟังข้อความ FCM เมื่อเปิดแอปอยู่หน้าจอ (Foreground Listener) ─────────
@@ -2093,7 +2144,10 @@ const NotificationHub = (function () {
             isTest: Boolean(forceCurrentTokenOnly || item.isTest || isTestTicketId(ticketId)),
             targetRoles: item.targetRoles || [],
             targetTech: item.targetTechnician || '',
-            targetEmail: item.targetUserEmail || ''
+            targetTechEmail: item.targetTechEmail || item.technicianEmail || '',
+            targetEmail: item.targetUserEmail || '',
+            ticketType: item.ticketType || item.taskType || '',
+            priority: item.priority || ''
           }
         }).catch(err => console.warn('[NotificationHub] send_fcm_push via backend warning:', err));
         console.log('[NotificationHub] 📲 Dispatched FCM Web Push via backend for ticket:', ticketId || 'GENERAL');
@@ -2277,6 +2331,7 @@ const NotificationHub = (function () {
     publish,
     refreshTokenProfile,
     unregisterFCMProfile,
+    getTargetRolesForTaskType,
     test: testDeviceNotification,
     renderList,
     updateBadge

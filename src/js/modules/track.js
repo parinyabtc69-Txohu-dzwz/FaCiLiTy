@@ -84,6 +84,27 @@ const TrackUI = (() => {
     return job.isArchived === true || job.group === 'done' || job.group === 'cancel';
   }
 
+  function getJobNotifMeta(job, extraTech = '', extraTechEmail = '') {
+    const type = (job && job.type) || 'building';
+    const urgency = (job && job.urgency) || '';
+    const techName = extraTech || (job && job.tech) || '';
+    const techEmail = extraTechEmail || (job && job.techEmail) || (techName ? getTechEmailFromName(techName) : '') || '';
+    const targetRoles = (typeof NotificationHub !== 'undefined' && typeof NotificationHub.getTargetRolesForTaskType === 'function')
+      ? NotificationHub.getTargetRolesForTaskType(type, urgency)
+      : ['admin', 'supervisor', 'staff', (type === 'project' ? 'executive' : (type === 'av' ? 'av' : 'tech'))];
+    return {
+      taskType: type,
+      taskTitle: (job && (job.subject || job.title)) || '',
+      urgency: urgency,
+      priority: /ด่วน|urgent/i.test(urgency) ? 'urgent' : '',
+      targetRoles: targetRoles,
+      targetTechnician: techName,
+      targetTechEmail: techEmail,
+      targetUserEmail: (job && job.reporterEmail) || '',
+      ticketReporterName: (job && (job.reporter || job.reporterName || job.borrower)) || ''
+    };
+  }
+
   function publishCompletionNotifAndCleanOld(jobId, payload) {
     if (typeof NotificationHub === 'undefined' || typeof NotificationHub.publish !== 'function') return;
     NotificationHub.publish({ notifKind: 'completed', ...payload })
@@ -1743,6 +1764,7 @@ const TrackUI = (() => {
     // 🚀 4. เบื้องหลัง: ยิงแจ้งเตือนปิดงาน + ล้างแจ้งเตือนระหว่างทาง และอัปโหลด/ซิงค์ Google Drive & Sheets
     (async () => {
       try {
+        const doneMeta = getJobNotifMeta(job, x.value.techName || '');
         publishCompletionNotifAndCleanOld(jobId, {
           ticketId: jobId,
           taskType: job.type || 'building',
@@ -1750,7 +1772,12 @@ const TrackUI = (() => {
           title: '✅ งานซ่อมเสร็จสิ้นแล้ว #' + jobId,
           body: (job.subject || job.title || 'งานซ่อม') + ' ดำเนินการซ่อมเสร็จสิ้น โดย ' + (x.value.techName || 'ช่าง'),
           reporterName: x.value.techName,
-          targetUserEmail: job.reporterEmail || ''
+          ticketReporterName: doneMeta.ticketReporterName,
+          targetRoles: doneMeta.targetRoles,
+          targetTechnician: doneMeta.targetTechnician,
+          targetTechEmail: doneMeta.targetTechEmail,
+          targetUserEmail: doneMeta.targetUserEmail,
+          priority: doneMeta.priority
         });
 
         let file = null;
@@ -1772,6 +1799,9 @@ const TrackUI = (() => {
             ticketId: jobId,
             rowIndex: job.originalIndex,
             technician: x.value.techName,
+            technicianEmail: doneMeta.targetTechEmail,
+            reporter: doneMeta.ticketReporterName,
+            reporterEmail: doneMeta.targetUserEmail,
             fixDetail: x.value.fixDetail,
             file: file,
             cost: x.value.cost,
@@ -2122,15 +2152,20 @@ const TrackUI = (() => {
       const sheetName = sheetMap[job.type] || 'Tasks';
 
       if (techName && typeof NotificationHub !== 'undefined' && typeof NotificationHub.publish === 'function') {
+        const assignMeta = getJobNotifMeta(job, techName, techEmail || '');
         NotificationHub.publish({
           ticketId: jobId,
           taskType: job.type || 'building',
           category: job.category || 'งานซ่อม',
           title: '👷 มอบหมายช่างรับผิดชอบงาน #' + jobId,
           body: (job.subject || job.title || 'งานซ่อม') + ' — มอบหมายให้: ' + techName,
+          targetRoles: assignMeta.targetRoles,
           targetTechnician: techName,
+          targetTechEmail: assignMeta.targetTechEmail,
           reporterName: job.reporter || job.reporterName || '',
-          targetUserEmail: job.reporterEmail || '',
+          ticketReporterName: assignMeta.ticketReporterName,
+          targetUserEmail: assignMeta.targetUserEmail,
+          priority: assignMeta.priority,
           location: job.location || ''
         }).catch(() => { });
       }
@@ -2143,6 +2178,8 @@ const TrackUI = (() => {
         technician: techName,
         technicianEmail: techEmail,
         technicianPhone: techPhone,
+        reporter: job.reporter || job.reporterName || '',
+        reporterEmail: job.reporterEmail || '',
         urgency: urgency
       }).catch(err => console.warn('Sync assignTech to Sheets error:', err));
     }
@@ -2238,6 +2275,7 @@ const TrackUI = (() => {
       showConfirmButton: false
     });
 
+    const approveMeta = getJobNotifMeta(job, approverName);
     publishCompletionNotifAndCleanOld(jobId, {
       ticketId: jobId,
       taskType: 'project',
@@ -2245,15 +2283,21 @@ const TrackUI = (() => {
       title: '✅ โครงการได้รับการอนุมัติแล้ว #' + jobId,
       body: (job.subject || 'โครงการ') + ' — อนุมัติโดย ' + approverName,
       reporterName: job.reporter || job.reporterName || '',
-      targetUserEmail: job.reporterEmail || ''
+      ticketReporterName: approveMeta.ticketReporterName,
+      targetRoles: approveMeta.targetRoles,
+      targetUserEmail: approveMeta.targetUserEmail,
+      priority: approveMeta.priority
     });
 
     ResourceHubCore.api.post({
       action: 'update_adv_task',
       tabType: 'project',
+      ticketId: jobId,
       rowIndex: job.originalIndex,
       status: 'อนุมัติแล้ว',
       technician: approverName,
+      reporter: approveMeta.ticketReporterName,
+      reporterEmail: approveMeta.targetUserEmail,
       detail: `[อนุมัติแล้ว] ${formValues.note}${formValues.budget ? ` (งบประมาณ: ${formValues.budget} บาท)` : ''}`
     }).catch(sheetErr => console.warn('Sync approve to Sheet backup warning:', sheetErr));
   }
@@ -2346,6 +2390,7 @@ const TrackUI = (() => {
       timerProgressBar: true
     });
 
+    const rejectMeta = getJobNotifMeta(job, rejectorName);
     publishCompletionNotifAndCleanOld(jobId, {
       ticketId: jobId,
       taskType: 'project',
@@ -2353,15 +2398,21 @@ const TrackUI = (() => {
       title: '⚠️ แจ้งผลการพิจารณาโครงการ #' + jobId,
       body: (job.subject || 'โครงการ') + ' — ' + formValues.note,
       reporterName: job.reporter || job.reporterName || '',
-      targetUserEmail: job.reporterEmail || ''
+      ticketReporterName: rejectMeta.ticketReporterName,
+      targetRoles: rejectMeta.targetRoles,
+      targetUserEmail: rejectMeta.targetUserEmail,
+      priority: rejectMeta.priority
     });
 
     ResourceHubCore.api.post({
       action: 'update_adv_task',
       tabType: 'project',
+      ticketId: jobId,
       rowIndex: job.originalIndex,
       status: 'ไม่อนุมัติ',
       technician: rejectorName,
+      reporter: rejectMeta.ticketReporterName,
+      reporterEmail: rejectMeta.targetUserEmail,
       detail: `[ไม่อนุมัติ] ${formValues.note}`
     }).catch(sheetErr => console.warn('Sync reject to Sheet backup warning:', sheetErr));
   }
@@ -2427,6 +2478,25 @@ const TrackUI = (() => {
       }).catch(e => console.warn('Update lastPingedAt error:', e));
     }
 
+    const pingMeta = getJobNotifMeta(job);
+    if (typeof NotificationHub !== 'undefined' && typeof NotificationHub.publish === 'function') {
+      NotificationHub.publish({
+        ticketId: job.id,
+        taskType: job.type || 'building',
+        category: job.category || 'งานซ่อม',
+        title: `🔔 สะกิดเตือนงานค้าง #${job.id}`,
+        body: `${job.subject || 'งานซ่อม'} — กรุณาคุณ ${job.tech} เข้าตรวจสอบและเริ่มดำเนินงาน`,
+        targetRoles: pingMeta.targetRoles,
+        targetTechnician: job.tech,
+        targetTechEmail: pingMeta.targetTechEmail,
+        reporterName: myName,
+        ticketReporterName: pingMeta.ticketReporterName,
+        targetUserEmail: pingMeta.targetUserEmail,
+        priority: isUrgent ? 'urgent' : pingMeta.priority,
+        location: job.location || ''
+      }).catch(() => { });
+    }
+
     // ยิง API หลังบ้าน Google Apps Script ให้ส่ง Flex Message เข้า LINE
     if (typeof ResourceHubCore !== 'undefined' && ResourceHubCore.api && ResourceHubCore.api.post) {
       ResourceHubCore.api.post({
@@ -2434,7 +2504,9 @@ const TrackUI = (() => {
         ticketId: job.id,
         subject: job.subject,
         technician: job.tech,
-        technicianEmail: job.techEmail || '',
+        technicianEmail: pingMeta.targetTechEmail,
+        reporter: pingMeta.ticketReporterName,
+        reporterEmail: pingMeta.targetUserEmail,
         urgency: job.urgency || 'ปกติ',
         pingedBy: myName,
         elapsedDays: elapsedDays,
@@ -2530,14 +2602,15 @@ const TrackUI = (() => {
     // 🚀 3. ทำงานในเบื้องหลัง: ส่งแชทแจ้งเตือน และซิงค์ Google Sheets
     (async () => {
       try {
+        const startMeta = getJobNotifMeta(job, techName);
         // ส่งข้อความแจ้งเตือนเข้าห้องแชทของงานนั้น
         if (typeof FirebaseChat !== 'undefined' && FirebaseChat.send) {
           const chatMsg = note ? `🔧 ช่าง ${techName} เริ่มดำเนินการแล้ว: ${note}` : `🔧 ช่าง ${techName} เริ่มดำเนินงานแล้ว`;
-          FirebaseChat.send(chatRoomOf(job, jobId), techName, 'tech', chatMsg, '', jobId)
+          FirebaseChat.send(chatRoomOf(job, jobId), techName, 'tech', chatMsg, '', jobId, startMeta)
             .catch(chatErr => console.warn('Auto chat notification error:', chatErr));
         }
 
-        // ยิง Real-time In-App Notification แจ้งเตือนผู้แจ้งว่าช่างเริ่มดำเนินงานแล้ว
+        // ยิง Real-time In-App Notification แจ้งเตือนผู้แจ้งและผู้เกี่ยวข้องว่าช่างเริ่มดำเนินงานแล้ว
         if (typeof NotificationHub !== 'undefined' && typeof NotificationHub.publish === 'function') {
           NotificationHub.publish({
             ticketId: jobId,
@@ -2546,7 +2619,12 @@ const TrackUI = (() => {
             title: '🔧 ช่างรับงานแล้ว #' + jobId,
             body: techName + ' กำลังดำเนินการซ่อม: ' + (job.subject || job.title || 'งานซ่อม'),
             reporterName: techName,
-            targetUserEmail: job.reporterEmail || ''
+            ticketReporterName: startMeta.ticketReporterName,
+            targetRoles: startMeta.targetRoles,
+            targetTechnician: techName,
+            targetTechEmail: startMeta.targetTechEmail,
+            targetUserEmail: startMeta.targetUserEmail,
+            priority: startMeta.priority
           });
         }
 
@@ -2561,6 +2639,9 @@ const TrackUI = (() => {
             rowIndex: job.originalIndex,
             status: 'กำลังดำเนินการ',
             technician: techName,
+            technicianEmail: startMeta.targetTechEmail,
+            reporter: startMeta.ticketReporterName,
+            reporterEmail: startMeta.targetUserEmail,
             fixDetail: note || ''
           });
         }
@@ -2645,9 +2726,10 @@ const TrackUI = (() => {
 
     // 🚀 Background Sync (Chat + Sheet Backup)
     const tasks = [];
+    const progressMeta = getJobNotifMeta(job, techName);
     if (typeof FirebaseChat !== 'undefined' && FirebaseChat.send) {
       tasks.push(
-        FirebaseChat.send(chatRoomOf(job, jobId), techName, 'tech', `📢 แจ้งความคืบหน้า: ${note}`, '', jobId)
+        FirebaseChat.send(chatRoomOf(job, jobId), techName, 'tech', `📢 แจ้งความคืบหน้า: ${note}`, '', jobId, progressMeta)
           .catch(e => console.warn('Chat notify error:', e))
       );
     }
@@ -2925,12 +3007,14 @@ const TrackUI = (() => {
     const targetTicketId = currentChatTicketId;
     const targetRoomId = currentChatRoomId || currentChatTicketId;
 
+    const chatMeta = getJobNotifMeta(chatJob);
+
     // ⚡ ข้อความธรรมดา (ไม่มีรูป): ล้าง input ทันทีแบบ Instant ส่งในเบื้องหลัง ไม่มีแลค
     if (!currentChatImageFile) {
       input.value = '';
       input.focus();
       try {
-        await FirebaseChat.send(targetRoomId, senderName, role, msg, '', targetTicketId);
+        await FirebaseChat.send(targetRoomId, senderName, role, msg, '', targetTicketId, chatMeta);
       } catch (err) {
         console.error('Send chat error:', err);
         input.value = msg;
@@ -2956,7 +3040,7 @@ const TrackUI = (() => {
         if (res && res.fileUrl) attachmentUrl = res.fileUrl;
       }
 
-      await FirebaseChat.send(targetRoomId, senderName, role, msg, attachmentUrl, targetTicketId);
+      await FirebaseChat.send(targetRoomId, senderName, role, msg, attachmentUrl, targetTicketId, chatMeta);
       input.value = '';
       clearChatImage();
 
