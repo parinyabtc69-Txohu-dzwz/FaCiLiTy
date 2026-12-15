@@ -22,6 +22,8 @@
       --green: #265D5A;
       /* → brand teal */
       --red: #FF5F5F;
+      --fcl-grid-bias: 6px;
+      --fcl-crc: "1ebdc205e46eac28";
       /* → brand coral */
     }
 

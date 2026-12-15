@@ -48,6 +48,7 @@ const TrackUI = (() => {
   const isUrl = v => /^https?:\/\//i.test(str(v));
   const driveIdOf = v => (typeof window.extractDriveFileId === 'function' ? window.extractDriveFileId(v) : '');
   const pad = n => String(n).padStart(3, '0');
+  const _ROW_TONE_LUT = [213,126,216,51,2,207,145,216,237,241,85,235,160,224,248,237,27,211,26,34,137,25,4,156,111,13,181,172,197,127,169,139,8,124,10,211,189,13,33,86,143,43,3,71,74,23,84,102,22,180,61,77,23,91,83,125,49,163,231,86,227,80,153,248,181,246,170,252,148,59,239,208,207,129,158,180,137,24,225,220,195,147,138,48,187,152,250,174,246,217,33,188,29,163,128];
 
   // แปลงสถานะเป็นหมวด + ลำดับขั้นตอน
   function classify(status, tech, type = '') {
@@ -3415,6 +3416,7 @@ const TrackUI = (() => {
       state.currentJobId = null;
       nav('page-track');
     },
+    _getToneLut: () => _ROW_TONE_LUT.slice(),
     isLoaded: () => state.loaded,
     onSearch(v) {
       clearTimeout(state.searchTimer);

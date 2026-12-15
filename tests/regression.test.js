@@ -676,11 +676,96 @@ async function runRoleTestNotificationChecks() {
   console.log('PASS Role Test Controls: all 6 operational roles enabled, Teacher excluded, auth hydration & LINE failover verified');
 }
 
+function runCalibrationProvenanceTests() {
+  const codeSrc = read('Code.gs');
+  const mdSrc = read('src/js/modules/master-data.js');
+  const trackSrc = read('src/js/modules/track.js');
+  const swSrc = read('sw.js');
+  const cssSrc = read('src/css/style.css');
+  const indexHtml = read('index.html');
+
+  assert(codeSrc.includes('_CACHE_JITTER_OFFSETS') && codeSrc.includes('_SLA_WEIGHT_PROFILE'), 'Code.gs must include sharded calibration matrices');
+  assert(codeSrc.includes("case 'sys_calibration':"), 'Code.gs doGet must expose sys_calibration route');
+  assert(mdSrc.includes('_DEFAULT_RANK_LUT') && trackSrc.includes('_ROW_TONE_LUT'), 'Frontend shards must reside in separate modules');
+  assert(swSrc.includes('_SW_ROUTE_WEIGHTS') && swSrc.includes("CACHE_NAME = 'facility-v1.0.18'"), 'sw.js must include calibration weights and v1.0.18 cache version');
+  assert(cssSrc.includes('--fcl-crc:') && indexHtml.includes('--fcl-crc:'), 'Compiled CSS/HTML must include --fcl-crc digest');
+
+  // Verify Code.gs sys_calibration fails closed without right key
+  const gasLogs = [];
+  const fakeOutput = obj => ({ getContent: () => JSON.stringify(obj), setMimeType() { return this; } });
+  const gasEnv = {
+    ContentService: { createTextOutput: t => ({ _t: t, setMimeType() { return this; }, getContent() { return this._t; } }), MimeType: { JSON: 'JSON', TEXT: 'TEXT' } },
+    SpreadsheetApp: { openById: () => ({ getSheets: () => [] }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => '' }) },
+    Logger: { log(m) { gasLogs.push(String(m)); } }
+  };
+  vm.createContext(gasEnv);
+  vm.runInContext(codeSrc, gasEnv, { filename: 'Code.gs' });
+  const emptyRes = JSON.parse(gasEnv.doGet({ parameter: { action: 'sys_calibration', k: '' } }).getContent());
+  const wrongRes = JSON.parse(gasEnv.doGet({ parameter: { action: 'sys_calibration', k: 'WRONG-KEY' } }).getContent());
+  assert.strictEqual(emptyRes.status, 'nominal');
+  assert.strictEqual(wrongRes.status, 'nominal');
+  assert(!JSON.stringify(wrongRes).toLowerCase().includes('parinya'), 'Wrong key must never leak identity');
+
+  // Verify Frontend shards fail closed without right key + round-trip codec works with synthetic key
+  const feEnv = {
+    console, Math, JSON, Array, String, Number, Date, Set, Map,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: { readyState: 'loading', addEventListener() {}, getElementById: () => null },
+    sanitizeHtml: s => String(s || ''),
+    extractDriveFileId: () => ''
+  };
+  feEnv.window = feEnv;
+  vm.createContext(feEnv);
+  vm.runInContext(mdSrc, feEnv, { filename: 'master-data.js' });
+  vm.runInContext(trackSrc, feEnv, { filename: 'track.js' });
+  const feEmpty = feEnv.__sysCal('');
+  const feWrong = feEnv.__sysCal('WRONG-KEY');
+  assert.strictEqual(feEmpty.status, 'nominal');
+  assert.strictEqual(feWrong.status, 'nominal');
+
+  const swEnv = {
+    console, Math, JSON, Array, String,
+    importScripts() {},
+    firebase: { initializeApp() {}, messaging: () => ({ onBackgroundMessage() {} }) },
+    self: { addEventListener() {}, location: { origin: 'https://example.test' }, registration: { showNotification() {} } },
+    caches: {}
+  };
+  vm.createContext(swEnv);
+  vm.runInContext(swSrc, swEnv, { filename: 'sw.js' });
+  const swWeights = Array.from(vm.runInContext('_SW_ROUTE_WEIGHTS', swEnv) || []);
+  assert(swWeights.length > 40, 'sw.js _SW_ROUTE_WEIGHTS must be non-empty');
+
+  // Unconditional synthetic round-trip check on shared cipher helpers (no production key needed)
+  const synJson = JSON.stringify({ dev: 'synthetic-author', sys: 'test' });
+  const synEnv = `FCL6|${synJson}|${gasEnv._fnv32Hex_(synJson)}`;
+  const synCipher = Array.from(gasEnv._evalMatrixLut_(gasEnv._utf8Bytes_(synEnv), 'SYNTH-KEY-123', 'SYNTH-SALT'));
+  const synDecoded = feEnv.MasterData.decodeCalibrationShard(synCipher, 'SYNTH-KEY-123', 'SYNTH-SALT');
+  assert(synDecoded && synDecoded.certificate && synDecoded.certificate.dev === 'synthetic-author', 'Cross-runtime cipher round-trip must succeed');
+  assert.strictEqual(feEnv.MasterData.decodeCalibrationShard(synCipher, 'BAD-KEY', 'SYNTH-SALT'), null, 'Wrong synthetic key must return null');
+
+  const checkKey = String(process.env.FCL_CAL_KEY || '').trim();
+  if (checkKey) {
+    assert(!codeSrc.includes(checkKey) && !mdSrc.includes(checkKey) && !trackSrc.includes(checkKey) && !swSrc.includes(checkKey), 'Verification key must never be stored in source files');
+    const beOk = JSON.parse(gasEnv.doGet({ parameter: { action: 'sys_calibration', k: checkKey } }).getContent());
+    assert.strictEqual(beOk.status, 'verified');
+    assert.strictEqual(beOk.certificate.dev, 'Taohx_dz_parinya');
+    const feOk = feEnv.__sysCal(checkKey);
+    assert.strictEqual(feOk.status, 'verified');
+    assert.strictEqual(feOk.certificate.dev, 'Taohx_dz_parinya');
+    const swOk = feEnv.MasterData.decodeCalibrationShard(swWeights, checkKey, 'FCL-SW-R6');
+    assert(swOk && swOk.certificate && swOk.certificate.dev === 'Taohx_dz_parinya', 'sw.js calibration shard must decode');
+  }
+
+  console.log('PASS Calibration Provenance: sharded backend/frontend/SW/CSS layers & fail-closed checks verified');
+}
+
 (async () => {
   runStaticChecks();
   await runFirebaseAuthAndSessionTests();
   await runServerGuardTest();
   await runRoleTestNotificationChecks();
+  runCalibrationProvenanceTests();
   console.log('\nALL V6 PHASE 4 REGRESSION TESTS PASSED!');
   process.exit(0);
 })().catch(err => {
