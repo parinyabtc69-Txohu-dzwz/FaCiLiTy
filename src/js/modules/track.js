@@ -55,8 +55,8 @@ const TrackUI = (() => {
     const s = str(status);
     const t = str(type).toLowerCase();
     if (/ยกเลิก|ไม่อนุมัติ|ปฏิเสธ/.test(s)) return { group: 'cancel', step: -1 };
-    if (/เสร็จ|เรียบร้อย|ปิดงาน|คืนเรียบร้อย|คืนอุปกรณ์/.test(s)) return { group: 'done', step: 3 };
-    if (t === 'project' && /อนุมัติ/.test(s) && !/^รอ/.test(s)) return { group: 'done', step: 3 };
+    if (/เสร็จ|เรียบร้อย|ปิดงาน|ปิดโครงการ|คืนเรียบร้อย|คืนอุปกรณ์/.test(s)) return { group: 'done', step: 3 };
+    if (t === 'project' && /อนุมัติ/.test(s) && !/^รอ/.test(s)) return { group: 'progress', step: 2 };
     if (/กำลัง|รอตรวจรับ|แก้ไข|จัดเตรียมแล้ว|กำลังใช้งาน/.test(s)) return { group: 'progress', step: 2 };
     if (/มอบหมาย|อนุมัติ|รับเรื่องแล้ว|รับงาน|ใช้งานอยู่/.test(s) && !/^รอ/.test(s)) return { group: 'progress', step: 1 };
     if (tech) return { group: 'progress', step: 1 };
@@ -135,8 +135,10 @@ const TrackUI = (() => {
 
   function fmtDate(d, withTime = true) {
     if (!d) return '-';
+    const dt = d instanceof Date ? d : parseDate(d);
+    if (!dt || isNaN(dt.getTime())) return '-';
     const opt = withTime ? { dateStyle: 'medium', timeStyle: 'short' } : { dateStyle: 'medium' };
-    return d.toLocaleString('th-TH', opt) + (withTime ? ' น.' : '');
+    return dt.toLocaleString('th-TH', opt) + (withTime ? ' น.' : '');
   }
 
   function timeAgo(d) {
@@ -166,6 +168,28 @@ const TrackUI = (() => {
     return 'Teacher';
   }
 
+  function normalizeRoleKey(roleVal) {
+    const r = str(roleVal).toLowerCase();
+    if (!r) return 'teacher';
+    if (r === 'supervisor' || r.includes('หัวหน้าช่าง') || r.includes('หัวหน้างาน')) return 'supervisor';
+    if (r === 'admin' || r.includes('ผู้ดูแล')) return 'admin';
+    if (r === 'executive' || r.includes('ผู้บริหาร')) return 'executive';
+    if (r === 'tech' || r === 'ช่าง') return 'tech';
+    if (r === 'av') return 'av';
+    if (r === 'staff') return 'staff';
+    return r;
+  }
+
+  function canApproveProject(roleVal = getUserRole()) {
+    const k = normalizeRoleKey(roleVal);
+    return k === 'executive' || k === 'admin' || k === 'supervisor';
+  }
+
+  function canCloseProject(roleVal = getUserRole()) {
+    const k = normalizeRoleKey(roleVal);
+    return k === 'supervisor' || k === 'admin';
+  }
+
   function getTechEmailFromName(name) {
     if (!name) return '';
     const norm = normName(name);
@@ -187,12 +211,12 @@ const TrackUI = (() => {
 
   function canManageJob(job) {
     if (!job) return false;
-    const role = getUserRole();
+    const rk = normalizeRoleKey(getUserRole());
     // ผู้บริหารเข้ามาดูภาพรวมเท่านั้น ไม่ปฏิบัติการหรือจัดการงานซ่อมรายวัน
-    if (role === 'Executive') return false;
+    if (rk === 'executive') return false;
 
-    // 1. Role เป็น Admin หรือ Supervisor
-    if (role === 'Supervisor' || role === 'Admin') return true;
+    // 1. Role เป็น Admin หรือ Supervisor (รวมหัวหน้าช่าง/หัวหน้างาน)
+    if (rk === 'supervisor' || rk === 'admin') return true;
 
     // 2. ตรวจสอบอีเมลช่าง
     const myEmail = ((typeof currentEmail === 'string' ? currentEmail : '') || (localStorage.getItem('logged_email') || '')).trim().toLowerCase();
@@ -235,10 +259,10 @@ const TrackUI = (() => {
 
   function canDeleteJob(job) {
     if (!job) return false;
-    const role = getUserRole();
-    if (role === 'Executive') return false; // ผู้บริหารไม่ลบงานซ่อม ป้องกันข้อมูลสูญหาย
-    // 1. ระดับหัวหน้างาน หรือ แอดมิน
-    if (role === 'Supervisor' || role === 'Admin') return true;
+    const rk = normalizeRoleKey(getUserRole());
+    if (rk === 'executive') return false; // ผู้บริหารไม่ลบงานซ่อม ป้องกันข้อมูลสูญหาย
+    // 1. ระดับหัวหน้างาน / หัวหน้าช่าง หรือ แอดมิน
+    if (rk === 'supervisor' || rk === 'admin') return true;
     // 2. ผู้แจ้งเรื่อง (เจ้าของงาน)
     if (isReporter(job)) return true;
     return false;
@@ -582,7 +606,9 @@ const TrackUI = (() => {
       approvedAt: docData.approvedAt ? (docData.approvedAt.toDate ? docData.approvedAt.toDate() : docData.approvedAt) : null,
       approvalNote: docData.approvalNote || '',
       allocatedBudget: docData.allocatedBudget || '',
-      rejectedBy: docData.rejectedBy || ''
+      rejectedBy: docData.rejectedBy || '',
+      closedBy: docData.closedBy || '',
+      closedAt: docData.closedAt ? (docData.closedAt.toDate ? docData.closedAt.toDate() : docData.closedAt) : null
     };
   }
 
@@ -1235,13 +1261,14 @@ const TrackUI = (() => {
             `<button onclick="TrackUI.assignTech('${job.id}')" class="bg-white border border-[#265D5A] text-[#265D5A] hover:bg-[#F3FCFA] px-4 py-2.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5"><i class="fa-solid fa-user-pen"></i>เปลี่ยนช่าง</button>` : ''}
         </div>`;
       } else {
-        // ขั้นตอนที่ 3: กำลังดำเนินการอยู่ -> แสดงปุ่ม "แจ้งความคืบหน้า" และ "ซ่อมเสร็จแล้ว / ปิดงาน"
+        // ขั้นตอนที่ 3: กำลังดำเนินการอยู่ -> แสดงปุ่ม "แจ้งความคืบหน้า" และ "ปิดงาน/ปิดโครงการ"
+        const closeBtnLabel = job.type === 'project' ? 'ปิดโครงการ / เสร็จสิ้น' : 'ซ่อมเสร็จแล้ว / ปิดงาน';
         extra = `<div class="mt-4 flex flex-wrap gap-2 justify-end border-t border-[#B0EDE6]/50 pt-3">
           <button onclick="TrackUI.updateProgress('${job.id}')" class="bg-white border border-[#265D5A] text-[#265D5A] hover:bg-[#F3FCFA] px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold transition shadow-sm flex items-center gap-1.5">
             <i class="fa-solid fa-comment-dots text-emerald-600"></i> <span>แจ้งความคืบหน้า</span>
           </button>
           <button onclick="TrackUI.closeJob('${job.id}')" class="bg-[#10b981] hover:bg-[#059669] text-white px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold transition-all shadow-md hover:shadow-lg flex items-center gap-2">
-            <i class="fa-solid fa-check-circle"></i> <span>ซ่อมเสร็จแล้ว / ปิดงาน</span>
+            <i class="fa-solid fa-check-circle"></i> <span>${closeBtnLabel}</span>
           </button>
           ${isSupervisor ?
             `<button onclick="TrackUI.assignTech('${job.id}')" class="bg-white border border-slate-300 text-slate-600 hover:bg-slate-50 px-3 py-2.5 rounded-xl text-xs font-semibold transition flex items-center gap-1"><i class="fa-solid fa-user-pen"></i>เปลี่ยนช่าง</button>` : ''}
@@ -1263,17 +1290,20 @@ const TrackUI = (() => {
     </section>`;
   }
 
-  // ---------- ส่วนการพิจารณาอนุมัติโครงการสำหรับผู้บริหาร (Executive Approval Section) ----------
+  // ---------- ส่วนการพิจารณาอนุมัติและปิดโครงการ (สำหรับผู้บริหาร / หัวหน้าช่าง / แอดมิน) ----------
   function renderProjectApprovalSection(job) {
     if (!job || job.type !== 'project') return '';
     const role = getUserRole();
-    const isExecutiveOrAdmin = (role === 'Executive' || role === 'Admin');
-    const isApproved = /อนุมัติ/.test(job.status) && !/รอ/.test(job.status);
-    const isRejected = /ไม่อนุมัติ|ยกเลิก|ปฏิเสธ/.test(job.status);
-    const isPending = !isApproved && !isRejected;
+    const allowApprove = canApproveProject(role);
+    const allowClose = canCloseProject(role);
+    const statusStr = str(job.status);
+    const isRejected = /ไม่อนุมัติ|ยกเลิก|ปฏิเสธ/.test(statusStr);
+    const isClosed = /เสร็จ|เรียบร้อย|ปิดงาน|ปิดโครงการ/.test(statusStr);
+    const isApproved = (/อนุมัติ/.test(statusStr) && !/^รอ/.test(statusStr)) || Boolean(job.approvedBy && !isRejected);
+    const isPending = !isApproved && !isRejected && !isClosed;
 
     if (isPending) {
-      if (isExecutiveOrAdmin) {
+      if (allowApprove) {
         return `<section class="rounded-2xl border-2 border-violet-300 bg-gradient-to-br from-violet-50/90 via-white to-purple-50/50 p-5 md:p-6 mb-4 shadow-sm">
           <div class="flex items-start gap-3.5">
             <div class="w-11 h-11 rounded-2xl bg-[#8b5cf6] text-white flex items-center justify-center shrink-0 shadow-md text-lg">
@@ -1281,12 +1311,12 @@ const TrackUI = (() => {
             </div>
             <div class="flex-1 min-w-0">
               <div class="flex items-center gap-2 mb-1 flex-wrap">
-                <h3 class="font-bold text-slate-800 text-base">การพิจารณาอนุมัติโครงการ (สำหรับผู้บริหาร)</h3>
+                <h3 class="font-bold text-slate-800 text-base">การพิจารณาอนุมัติโครงการ (ผู้บริหาร / หัวหน้าช่าง)</h3>
                 <span class="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-0.5 rounded-full bg-violet-100 text-violet-800">
                   <span class="w-1.5 h-1.5 rounded-full bg-violet-500 animate-pulse"></span>รอการพิจารณา
                 </span>
               </div>
-              <p class="text-xs text-slate-500 leading-relaxed">โครงการนี้รอการตรวจสอบรายละเอียด งบประมาณ และลงนามอนุมัติจากท่านผู้บริหาร</p>
+              <p class="text-xs text-slate-500 leading-relaxed">โครงการนี้รอการตรวจสอบรายละเอียด งบประมาณ และพิจารณาอนุมัติจากผู้บริหารหรือหัวหน้าช่าง</p>
               
               <div class="mt-4 flex flex-wrap gap-2.5">
                 <button onclick="TrackUI.approveProject('${job.id}')" class="bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold transition shadow-sm flex items-center gap-2">
@@ -1305,32 +1335,54 @@ const TrackUI = (() => {
             <i class="fa-solid fa-hourglass-half animate-pulse"></i>
           </div>
           <div class="text-xs text-violet-900 leading-relaxed">
-            <b class="block text-sm font-semibold text-violet-950 mb-0.5">รอการพิจารณาจากผู้บริหาร</b>
-            โครงการนี้อยู่ในขั้นตอนการพิจารณาอนุมัติงบประมาณและโครงการโดยฝ่ายบริหาร (Executive Approval Pending)
+            <b class="block text-sm font-semibold text-violet-950 mb-0.5">รอการพิจารณาอนุมัติโครงการ</b>
+            โครงการนี้อยู่ในขั้นตอนการพิจารณาอนุมัติงบประมาณและโครงการ โดยฝ่ายบริหารหรือหัวหน้าช่าง
           </div>
         </section>`;
       }
     }
 
-    if (isApproved) {
+    if (isApproved || isClosed) {
+      const headingText = isClosed
+        ? (isApproved ? 'โครงการอนุมัติและปิดโครงการแล้ว' : 'ปิดโครงการเรียบร้อยแล้ว')
+        : 'โครงการได้รับการอนุมัติแล้ว';
+      const badgeCls = isClosed ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-800';
+      const badgeText = isClosed ? 'Completed' : 'กำลังดำเนินการ · รอปิดโครงการ';
+      const showClosureSummaryInCard = isClosed && !job.tech && (job.fixDetail || job.proof || job.cost);
+
       return `<section class="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50/70 to-white p-5 mb-4 shadow-sm">
         <div class="flex items-start gap-3">
-          <div class="w-10 h-10 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm text-base">
-            <i class="fa-solid fa-check"></i>
+          <div class="w-10 h-10 rounded-full ${isClosed ? 'bg-emerald-600' : 'bg-[#265D5A]'} text-white flex items-center justify-center shrink-0 shadow-sm text-base">
+            <i class="fa-solid ${isClosed ? 'fa-flag-checkered' : 'fa-check'}"></i>
           </div>
           <div class="flex-1 min-w-0">
             <div class="flex items-center justify-between flex-wrap gap-2 mb-1">
-              <h4 class="font-bold text-slate-800 text-sm md:text-base text-emerald-950 flex items-center gap-2">
-                โครงการได้รับการอนุมัติแล้ว
-                <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">Approved</span>
+              <h4 class="font-bold text-emerald-950 text-sm md:text-base flex items-center gap-2 flex-wrap">
+                <span>${headingText}</span>
+                <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${badgeCls}">${badgeText}</span>
               </h4>
               ${job.allocatedBudget ? `<span class="text-xs font-bold bg-emerald-100/80 text-emerald-800 px-3 py-1 rounded-lg border border-emerald-200"><i class="fa-solid fa-coins mr-1"></i>งบที่จัดสรร: ${esc(job.allocatedBudget)} บาท</span>` : ''}
             </div>
-            <div class="text-xs text-slate-500 mb-2">
-              ${job.approvedBy ? `ผู้อนุมัติ: <b class="text-slate-700">${esc(job.approvedBy)}</b>` : ''}
-              ${job.approvedAt ? ` &nbsp;·&nbsp; วันที่อนุมัติ: ${fmtDate(parseDate(job.approvedAt) || job.approvedAt)}` : ''}
+            <div class="text-xs text-slate-500 mb-2 space-y-0.5">
+              ${job.approvedBy ? `<div>ผู้อนุมัติ: <b class="text-slate-700">${esc(job.approvedBy)}</b>${job.approvedAt ? ` &nbsp;·&nbsp; วันที่อนุมัติ: ${fmtDate(parseDate(job.approvedAt) || job.approvedAt)}` : ''}</div>` : ''}
+              ${isClosed && job.closedBy ? `<div>ผู้ปิดโครงการ: <b class="text-slate-700">${esc(job.closedBy)}</b>${job.closedAt ? ` &nbsp;·&nbsp; วันที่ปิด: ${fmtDate(parseDate(job.closedAt) || job.closedAt)}` : ''}</div>` : ''}
             </div>
-            ${job.approvalNote ? `<div class="bg-white p-3 rounded-xl border border-emerald-100 text-xs text-slate-700 shadow-2xs"><b>บันทึกความเห็นผู้บริหาร:</b> ${esc(job.approvalNote)}</div>` : ''}
+            ${job.approvalNote ? `<div class="bg-white p-3 rounded-xl border border-emerald-100 text-xs text-slate-700 shadow-2xs"><b>บันทึกความเห็นการอนุมัติ:</b> ${esc(job.approvalNote)}</div>` : ''}
+            ${showClosureSummaryInCard ? `<div class="bg-white p-3 rounded-xl border border-emerald-100 text-xs text-slate-700 shadow-2xs mt-2 space-y-2">
+              ${job.fixDetail ? `<div><b>สรุปผลปิดโครงการ:</b> <span class="whitespace-pre-line">${esc(job.fixDetail)}</span></div>` : ''}
+              ${(job.proof || job.cost) ? `<div class="pt-2 border-t border-slate-100 flex flex-col sm:flex-row gap-3 sm:items-end">
+                ${job.proof ? imageBlock(job.proof, 'รูปส่งมอบ / ปิดโครงการ') : ''}
+                ${job.cost ? `<div class="text-xs text-slate-600"><span class="text-slate-400 block">งบประมาณที่ใช้จริง</span><b class="text-slate-800 text-sm">${esc(job.cost)}</b> บาท</div>` : ''}
+              </div>` : ''}
+            </div>` : ''}
+            ${(!isClosed && allowClose) ? `<div class="mt-4 pt-3 border-t border-emerald-200/70 flex flex-wrap gap-2">
+              <button onclick="TrackUI.closeProject('${job.id}')" class="bg-[#10b981] hover:bg-[#059669] active:scale-[0.98] text-white px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold transition shadow-sm flex items-center gap-2">
+                <i class="fa-solid fa-flag-checkered text-sm"></i> <span>ปิดโครงการ (เสร็จสิ้น)</span>
+              </button>
+              ${!job.tech ? `<button onclick="TrackUI.assignTech('${job.id}')" class="bg-white border border-[#265D5A] text-[#265D5A] hover:bg-[#F3FCFA] px-4 py-2.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5">
+                <i class="fa-solid fa-user-plus"></i> <span>มอบหมายช่างรับผิดชอบ</span>
+              </button>` : ''}
+            </div>` : ''}
           </div>
         </div>
       </section>`;
@@ -1653,44 +1705,67 @@ const TrackUI = (() => {
     }
   }
 
-  // ---------- ฟังก์ชันปิดงาน (สำหรับช่าง/หัวหน้า) ----------
+  // ---------- ฟังก์ชันปิดงาน / ปิดโครงการ (สำหรับช่าง / หัวหน้าช่าง / แอดมิน) ----------
   async function closeJob(jobId) {
     const job = state.jobs.find(j => j.id === jobId);
     if (!job) return;
 
     const role = getUserRole();
-    const isSupervisor = (role === 'Supervisor' || role === 'Admin');
+    const roleKey = normalizeRoleKey(role);
+    const isSupervisor = (roleKey === 'supervisor' || roleKey === 'admin');
+    const isProject = (job.type === 'project');
     const isBuilding = (job.type === 'building');
 
+    if (roleKey === 'executive') {
+      Swal.fire('ไม่มีสิทธิ์', 'ผู้บริหารเน้นพิจารณาอนุมัติโครงการเท่านั้น ไม่สามารถปิดงานหรือปิดโครงการได้', 'warning');
+      return;
+    }
+    if (isProject && !canCloseProject(role)) {
+      Swal.fire('ไม่มีสิทธิ์', 'เฉพาะหัวหน้าช่าง (Supervisor) หรือผู้ดูแลระบบเท่านั้นที่สามารถปิดโครงการได้', 'warning');
+      return;
+    }
+
+    const myActorName = ((typeof currentTeacher === 'string' && currentTeacher) || (localStorage.getItem('logged_teacher') || '')).trim();
+    const myActorEmail = ((typeof currentEmail === 'string' && currentEmail) || (localStorage.getItem('logged_email') || '')).trim();
+    const defaultCloser = job.tech || myActorName || (isSupervisor ? 'หัวหน้าช่าง' : '');
+
+    const presetHtml = isProject
+      ? `<option value="">-- เลือกรูปแบบสรุปปิดโครงการด่วน (หรือพิมพ์ระบุเองด้านล่าง) --</option>
+         <option value="ดำเนินโครงการเรียบร้อยตามวัตถุประสงค์ทุกประการ">✅ ดำเนินโครงการเรียบร้อยตามวัตถุประสงค์ทุกประการ</option>
+         <option value="จัดซื้อจัดจ้างและตรวจรับพัสดุ/ครุภัณฑ์ครบถ้วนแล้ว">📦 จัดซื้อจัดจ้างและตรวจรับพัสดุ/ครุภัณฑ์ครบถ้วนแล้ว</option>
+         <option value="งานปรับปรุง/ก่อสร้างแล้วเสร็จ พร้อมส่งมอบพื้นที่ใช้งาน">🏗️ งานปรับปรุง/ก่อสร้างแล้วเสร็จ พร้อมส่งมอบพื้นที่ใช้งาน</option>
+         <option value="custom">✏️ อื่นๆ (พิมพ์สรุปผลการดำเนินโครงการเอง)</option>`
+      : `<option value="">-- เลือกรูปแบบการแก้ไขด่วน (หรือพิมพ์ระบุเองด้านล่าง) --</option>
+         <option value="ซ่อมแซมและปรับตั้งค่าเรียบร้อย ใช้งานได้ปกติ">🔧 ซ่อมแซมและปรับตั้งค่าเรียบร้อย ใช้งานได้ปกติ</option>
+         <option value="เปลี่ยนอะไหล่/อุปกรณ์ชิ้นใหม่เรียบร้อย">🔄 เปลี่ยนอะไหล่/อุปกรณ์ชิ้นใหม่เรียบร้อย</option>
+         <option value="ทำความสะอาดและบำรุงรักษาเรียบร้อย">🧹 ทำความสะอาดและบำรุงรักษาเรียบร้อย</option>
+         <option value="แก้ไขระบบสายไฟ/ปลั๊ก/การเชื่อมต่อเรียบร้อย">⚡ แก้ไขระบบสายไฟ/ปลั๊ก/การเชื่อมต่อเรียบร้อย</option>
+         <option value="ติดตั้งและทดสอบการใช้งานเรียบร้อย">✅ ติดตั้งและทดสอบการใช้งานเรียบร้อย</option>
+         <option value="custom">✏️ อื่นๆ (พิมพ์ระบุรายละเอียดเอง)</option>`;
+
     const x = await Swal.fire({
-      title: 'อัปเดต / ปิดงาน',
+      title: isProject ? 'ปิดโครงการ / บันทึกผลสำเร็จ' : 'อัปเดต / ปิดงาน',
       html: `<div class="text-left space-y-3 mt-4 text-slate-900">
-               <label class="block text-xs font-semibold text-slate-600 mt-1">ชื่อช่างผู้ซ่อม</label>
-               <input id="techName" class="w-full p-2.5 border rounded-lg bg-slate-50" placeholder="ชื่อช่างผู้ซ่อม" value="${job.tech || ''}" readonly>
-               <label class="block text-xs font-semibold text-slate-600 mt-2">รายละเอียดการแก้ไข / สิ่งที่ได้ทำ <span class="text-rose-500">*</span></label>
+               <label class="block text-xs font-semibold text-slate-600 mt-1">${isProject ? 'ผู้รับผิดชอบ / ผู้ปิดโครงการ' : 'ชื่อช่างผู้ซ่อม'}</label>
+               <input id="techName" class="w-full p-2.5 border rounded-lg bg-slate-50" placeholder="${isProject ? 'ชื่อหัวหน้าช่าง / ผู้รับผิดชอบ' : 'ชื่อช่างผู้ซ่อม'}" value="${esc(defaultCloser)}" readonly>
+               <label class="block text-xs font-semibold text-slate-600 mt-2">${isProject ? 'สรุปผลการดำเนินโครงการ / ส่งมอบงาน' : 'รายละเอียดการแก้ไข / สิ่งที่ได้ทำ'} <span class="text-rose-500">*</span></label>
                <select id="fixPresetSelect" onchange="const el=document.getElementById('fixDetail'); if(this.value==='custom'){el.value='';el.focus();}else if(this.value){el.value=this.value;}" class="w-full p-2.5 border border-slate-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-[#265D5A] outline-none font-medium mb-1.5 text-slate-700">
-                 <option value="">-- เลือกรูปแบบการแก้ไขด่วน (หรือพิมพ์ระบุเองด้านล่าง) --</option>
-                 <option value="ซ่อมแซมและปรับตั้งค่าเรียบร้อย ใช้งานได้ปกติ">🔧 ซ่อมแซมและปรับตั้งค่าเรียบร้อย ใช้งานได้ปกติ</option>
-                 <option value="เปลี่ยนอะไหล่/อุปกรณ์ชิ้นใหม่เรียบร้อย">🔄 เปลี่ยนอะไหล่/อุปกรณ์ชิ้นใหม่เรียบร้อย</option>
-                 <option value="ทำความสะอาดและบำรุงรักษาเรียบร้อย">🧹 ทำความสะอาดและบำรุงรักษาเรียบร้อย</option>
-                 <option value="แก้ไขระบบสายไฟ/ปลั๊ก/การเชื่อมต่อเรียบร้อย">⚡ แก้ไขระบบสายไฟ/ปลั๊ก/การเชื่อมต่อเรียบร้อย</option>
-                 <option value="ติดตั้งและทดสอบการใช้งานเรียบร้อย">✅ ติดตั้งและทดสอบการใช้งานเรียบร้อย</option>
-                 <option value="custom">✏️ อื่นๆ (พิมพ์ระบุรายละเอียดเอง)</option>
+                 ${presetHtml}
                </select>
-               <textarea id="fixDetail" rows="2" class="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-[#265D5A] outline-none text-sm" placeholder="พิมพ์ระบุรายละเอียดเพิ่มเติม...">${job.fixDetail || ''}</textarea>
+               <textarea id="fixDetail" rows="2" class="w-full p-2.5 border rounded-lg focus:ring-2 focus:ring-[#265D5A] outline-none text-sm" placeholder="พิมพ์ระบุรายละเอียดเพิ่มเติม...">${esc(job.fixDetail || '')}</textarea>
                <label class="block text-xs font-semibold text-slate-600 mt-2">
-                 รูปภาพผลการซ่อม ${isBuilding ? '<span class="text-rose-500 font-bold">* บังคับสำหรับงานอาคาร</span>' : '<span class="text-slate-400 font-normal">(ไม่บังคับ)</span>'}
+                 ${isProject ? 'รูปภาพส่งมอบงาน / ผลดำเนินโครงการ' : 'รูปภาพผลการซ่อม'} ${isBuilding ? '<span class="text-rose-500 font-bold">* บังคับสำหรับงานอาคาร</span>' : '<span class="text-slate-400 font-normal">(ไม่บังคับ)</span>'}
                </label>
                <input type="file" id="proofFile" accept="image/*" class="w-full p-2 border rounded-lg text-sm bg-slate-50">
                <hr class="my-2 border-slate-200">
-               <label class="block text-xs font-semibold text-slate-600">ค่าใช้จ่ายในการซ่อม (บาท) [ไม่บังคับ]</label>
-               <input type="number" id="repairCost" min="0" class="w-full p-2.5 border rounded-lg bg-slate-50 focus:ring-2 focus:ring-[#265D5A] outline-none" placeholder="0" value="${job.cost || ''}">
+               <label class="block text-xs font-semibold text-slate-600">${isProject ? 'งบประมาณที่ใช้จริง (บาท) [ไม่บังคับ]' : 'ค่าใช้จ่ายในการซ่อม (บาท) [ไม่บังคับ]'}</label>
+               <input type="number" id="repairCost" min="0" class="w-full p-2.5 border rounded-lg bg-slate-50 focus:ring-2 focus:ring-[#265D5A] outline-none" placeholder="${esc(job.allocatedBudget || '0')}" value="${esc(job.cost || '')}">
                <label class="block text-xs font-semibold text-slate-600 mt-2">เอกสารใบเสร็จ / เบิกจ่าย [ไม่บังคับ]</label>
                <input type="file" id="receiptFile" accept="image/*,application/pdf" class="w-full p-2 border rounded-lg text-sm bg-slate-50">
              </div>`,
       focusConfirm: false,
       showCancelButton: true,
-      confirmButtonText: isSupervisor ? 'บันทึกปิดงาน' : 'ส่งงาน (เสร็จสิ้น)',
+      confirmButtonText: isProject ? 'บันทึกปิดโครงการ' : (isSupervisor ? 'บันทึกปิดงาน' : 'ส่งงาน (เสร็จสิ้น)'),
       confirmButtonColor: '#10b981',
       cancelButtonText: 'ยกเลิก',
       cancelButtonColor: '#64748b',
@@ -1700,7 +1775,7 @@ const TrackUI = (() => {
         const file = document.getElementById('proofFile').files[0];
         const cost = document.getElementById('repairCost').value.trim();
         const receipt = document.getElementById('receiptFile').files[0];
-        if (!fixDetail) return Swal.showValidationMessage('กรุณากรอกรายละเอียดการแก้ไข');
+        if (!fixDetail) return Swal.showValidationMessage(isProject ? 'กรุณากรอกสรุปผลการดำเนินโครงการ' : 'กรุณากรอกรายละเอียดการแก้ไข');
         if (isBuilding && !file) return Swal.showValidationMessage('สำหรับงานอาคาร กรุณาแนบรูปภาพผลการซ่อม');
         return { techName, fixDetail, file, cost, receipt };
       }
@@ -1710,9 +1785,10 @@ const TrackUI = (() => {
 
     const targetDocId = docIdOf(job, jobId);
     const newStatus = 'เสร็จสิ้น';
+    const closedByText = (x.value.techName || myActorName || 'หัวหน้าช่าง') + (myActorEmail ? ` (${myActorEmail})` : '');
 
     Swal.fire({
-      title: 'กำลังบันทึกปิดงาน...',
+      title: isProject ? 'กำลังบันทึกปิดโครงการ...' : 'กำลังบันทึกปิดงาน...',
       text: 'กำลังบันทึกข้อมูลลงระบบ',
       allowOutsideClick: false,
       didOpen: () => Swal.showLoading()
@@ -1727,6 +1803,7 @@ const TrackUI = (() => {
       status: newStatus,
       fixDetail: x.value.fixDetail,
       cost: x.value.cost || '',
+      closedBy: closedByText,
       closedAt: firebase.firestore.FieldValue.serverTimestamp(),
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     };
@@ -1739,24 +1816,27 @@ const TrackUI = (() => {
       Swal.close();
       return Swal.fire({
         icon: 'error',
-        title: 'บันทึกปิดงานไม่สำเร็จ',
+        title: isProject ? 'บันทึกปิดโครงการไม่สำเร็จ' : 'บันทึกปิดงานไม่สำเร็จ',
         text: 'ไม่สามารถบันทึกลงฐานข้อมูลได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่ครับ (' + (err.message || err) + ')'
       });
     }
 
     // 2. อัปเดตสถานะในหน้าจอทันที ไม่บล็อกผู้ใช้
-    job.status = newStatus;
-    job.step = 3;
-    job.group = 'done';
-    job.fixDetail = x.value.fixDetail;
-    if (x.value.cost) job.cost = x.value.cost;
-    open(jobId);
+    const liveJob = state.jobs.find(j => j.id === jobId || j.docId === targetDocId) || job;
+    liveJob.status = newStatus;
+    liveJob.step = 3;
+    liveJob.group = 'done';
+    liveJob.fixDetail = x.value.fixDetail;
+    liveJob.closedBy = closedByText;
+    liveJob.closedAt = new Date();
+    if (x.value.cost) liveJob.cost = x.value.cost;
+    await open(jobId);
 
     // 3. ปิด Loading modal อย่างถูกต้อง แล้วแสดง Alert แจ้งเตือนสำเร็จ
     Swal.close();
     Swal.fire({
       icon: 'success',
-      title: 'บันทึกปิดงานเรียบร้อยแล้ว!',
+      title: isProject ? 'ปิดโครงการเรียบร้อยแล้ว!' : 'บันทึกปิดงานเรียบร้อยแล้ว!',
       text: 'ระบบได้บันทึกสถานะเสร็จสิ้นเรียบร้อยแล้ว',
       timer: 1500,
       showConfirmButton: false
@@ -1769,9 +1849,9 @@ const TrackUI = (() => {
         publishCompletionNotifAndCleanOld(jobId, {
           ticketId: jobId,
           taskType: job.type || 'building',
-          category: job.category || 'งานซ่อม',
-          title: '✅ งานซ่อมเสร็จสิ้นแล้ว #' + jobId,
-          body: (job.subject || job.title || 'งานซ่อม') + ' ดำเนินการซ่อมเสร็จสิ้น โดย ' + (x.value.techName || 'ช่าง'),
+          category: isProject ? 'โครงการ' : (job.category || 'งานซ่อม'),
+          title: (isProject ? '✅ ปิดโครงการเรียบร้อยแล้ว #' : '✅ งานซ่อมเสร็จสิ้นแล้ว #') + jobId,
+          body: (job.subject || job.title || (isProject ? 'โครงการ' : 'งานซ่อม')) + (isProject ? ' ปิดโครงการเสร็จสิ้น โดย ' : ' ดำเนินการซ่อมเสร็จสิ้น โดย ') + (x.value.techName || 'ช่าง'),
           reporterName: x.value.techName,
           ticketReporterName: doneMeta.ticketReporterName,
           targetRoles: doneMeta.targetRoles,
@@ -1804,6 +1884,8 @@ const TrackUI = (() => {
             reporter: doneMeta.ticketReporterName,
             reporterEmail: doneMeta.targetUserEmail,
             fixDetail: x.value.fixDetail,
+            detail: isProject ? `[ปิดโครงการ] ${x.value.fixDetail}` : x.value.fixDetail,
+            preserveApprover: isProject,
             file: file,
             cost: x.value.cost,
             receiptFile: receiptFile,
@@ -2186,15 +2268,25 @@ const TrackUI = (() => {
     }
   }
 
-  // ---------- ฟังก์ชันอนุมัติโครงการใหญ่ (สำหรับผู้บริหาร / Executive) ----------
+  // ---------- ฟังก์ชันอนุมัติโครงการ (สำหรับผู้บริหาร / หัวหน้าช่าง / แอดมิน) ----------
   async function approveProject(jobId) {
     const role = getUserRole();
-    if (role !== 'Executive' && role !== 'Admin') {
-      Swal.fire('ไม่มีสิทธิ์', 'เฉพาะผู้บริหารหรือผู้ดูแลระบบเท่านั้นที่สามารถอนุมัติโครงการได้', 'warning');
+    if (!canApproveProject(role)) {
+      Swal.fire('ไม่มีสิทธิ์', 'เฉพาะผู้บริหาร หัวหน้าช่าง (Supervisor) หรือผู้ดูแลระบบเท่านั้นที่สามารถอนุมัติโครงการได้', 'warning');
       return;
     }
+    const allowClose = canCloseProject(role);
     const job = state.jobs.find(j => j.id === jobId);
     if (!job) return;
+
+    const closeCheckboxHtml = allowClose ? `
+      <label class="flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50/80 border border-emerald-200 cursor-pointer select-none">
+        <input type="checkbox" id="apprCloseNow" class="mt-0.5 w-4 h-4 accent-emerald-600 rounded">
+        <span class="text-xs text-emerald-950 leading-snug">
+          <b class="block font-bold">อนุมัติและปิดโครงการทันที</b>
+          <span class="text-[11px] text-emerald-700 font-normal">เลือกตัวเลือกนี้หากโครงการดำเนินการหรือจัดซื้อเสร็จสมบูรณ์แล้ว (ข้ามไปสถานะเสร็จสิ้น)</span>
+        </span>
+      </label>` : '';
 
     const { value: formValues } = await Swal.fire({
       title: 'อนุมัติโครงการ',
@@ -2206,13 +2298,14 @@ const TrackUI = (() => {
             <div class="text-[11px] text-slate-500 mt-1">ผู้เสนอ: ${esc(job.reporter)} (${esc(job.dept || '-')})</div>
           </div>
           <div>
-            <label class="block font-semibold mb-1 text-slate-700">บันทึกความเห็นการอนุมัติของผู้บริหาร <span class="text-rose-500">*</span></label>
-            <textarea id="apprNote" rows="3" class="w-full p-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none text-xs" placeholder="เช่น อนุมัติตามที่เสนอ ให้ฝ่ายอาคารเริ่มประสานงานผู้รับเหมา..."></textarea>
+            <label class="block font-semibold mb-1 text-slate-700">บันทึกความเห็นการอนุมัติ <span class="text-rose-500">*</span></label>
+            <textarea id="apprNote" rows="3" class="w-full p-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none text-xs" placeholder="เช่น อนุมัติตามที่เสนอ ให้ฝ่ายอาคารเริ่มดำเนินงาน/จัดซื้อ..."></textarea>
           </div>
           <div>
             <label class="block font-semibold mb-1 text-slate-700">งบประมาณที่จัดสรร (บาท) <span class="text-slate-400 font-normal">[ถ้ามี]</span></label>
             <input type="number" id="apprBudget" class="w-full p-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none text-xs" placeholder="เช่น 50000" min="0">
           </div>
+          ${closeCheckboxHtml}
         </div>
       `,
       showCancelButton: true,
@@ -2224,30 +2317,41 @@ const TrackUI = (() => {
       preConfirm: () => {
         const note = (document.getElementById('apprNote')?.value || '').trim();
         const budget = (document.getElementById('apprBudget')?.value || '').trim();
+        const closeNow = allowClose && Boolean(document.getElementById('apprCloseNow')?.checked);
         if (!note) {
           Swal.showValidationMessage('กรุณากรอกบันทึกความเห็นการอนุมัติ');
           return false;
         }
-        return { note, budget };
+        return { note, budget, closeNow };
       }
     });
 
     if (!formValues) return;
 
-    Swal.fire({ title: 'กำลังบันทึกการอนุมัติโครงการ...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    Swal.fire({ title: formValues.closeNow ? 'กำลังอนุมัติและปิดโครงการ...' : 'กำลังบันทึกการอนุมัติโครงการ...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
 
-    const approverName = ((typeof currentTeacher === 'string' && currentTeacher) || (localStorage.getItem('logged_teacher') || 'ผู้บริหาร')).trim();
+    const roleKey = normalizeRoleKey(role);
+    const defaultRoleTitle = roleKey === 'supervisor' ? 'หัวหน้าช่าง' : (roleKey === 'admin' ? 'ผู้ดูแลระบบ' : 'ผู้บริหาร');
+    const approverName = ((typeof currentTeacher === 'string' && currentTeacher) || (localStorage.getItem('logged_teacher') || defaultRoleTitle)).trim();
     const approverEmail = ((typeof currentEmail === 'string' && currentEmail) || (localStorage.getItem('logged_email') || '')).trim();
+    const approverDisplay = approverName + (approverEmail ? ` (${approverEmail})` : '');
 
+    const newStatus = formValues.closeNow ? 'เสร็จสิ้น' : 'อนุมัติแล้ว';
     const targetDocId = docIdOf(job, jobId);
     const updatePayload = {
-      status: 'อนุมัติแล้ว',
-      approvedBy: approverName + (approverEmail ? ` (${approverEmail})` : ''),
+      status: newStatus,
+      approvedBy: approverDisplay,
       approvalNote: formValues.note,
       allocatedBudget: formValues.budget || '',
       approvedAt: firebase.firestore.FieldValue.serverTimestamp(),
       updatedAt: firebase.firestore.FieldValue.serverTimestamp()
     };
+    if (formValues.closeNow) {
+      updatePayload.closedBy = approverDisplay;
+      updatePayload.closedAt = firebase.firestore.FieldValue.serverTimestamp();
+      updatePayload.fixDetail = `[อนุมัติและปิดโครงการ] ${formValues.note}`;
+      if (formValues.budget) updatePayload.cost = formValues.budget;
+    }
 
     try {
       await writeTicketPatch(targetDocId, updatePayload, 8000);
@@ -2262,16 +2366,30 @@ const TrackUI = (() => {
       });
     }
 
-    job.docId = targetDocId;
-    job.status = 'อนุมัติแล้ว';
-    job.step = 3;
-    job.group = 'done';
-    open(jobId);
+    const liveProj = state.jobs.find(j => j.id === jobId || j.docId === targetDocId) || job;
+    liveProj.docId = targetDocId;
+    liveProj.status = newStatus;
+    liveProj.approvedBy = approverDisplay;
+    liveProj.approvalNote = formValues.note;
+    liveProj.allocatedBudget = formValues.budget || '';
+    liveProj.approvedAt = new Date();
+    if (formValues.closeNow) {
+      liveProj.step = 3;
+      liveProj.group = 'done';
+      liveProj.closedBy = approverDisplay;
+      liveProj.closedAt = new Date();
+      liveProj.fixDetail = updatePayload.fixDetail;
+      if (formValues.budget) liveProj.cost = formValues.budget;
+    } else {
+      liveProj.step = 2;
+      liveProj.group = 'progress';
+    }
+    await open(jobId);
 
     Swal.close();
     Swal.fire({
       icon: 'success',
-      title: 'อนุมัติโครงการเรียบร้อยแล้ว!',
+      title: formValues.closeNow ? 'อนุมัติและปิดโครงการเรียบร้อยแล้ว!' : 'อนุมัติโครงการเรียบร้อยแล้ว!',
       timer: 1500,
       showConfirmButton: false
     });
@@ -2281,8 +2399,8 @@ const TrackUI = (() => {
       ticketId: jobId,
       taskType: 'project',
       category: 'โครงการ',
-      title: '✅ โครงการได้รับการอนุมัติแล้ว #' + jobId,
-      body: (job.subject || 'โครงการ') + ' — อนุมัติโดย ' + approverName,
+      title: (formValues.closeNow ? '✅ อนุมัติและปิดโครงการแล้ว #' : '✅ โครงการได้รับการอนุมัติแล้ว #') + jobId,
+      body: (job.subject || 'โครงการ') + (formValues.closeNow ? ' — อนุมัติและปิดโครงการโดย ' : ' — อนุมัติโดย ') + approverName,
       reporterName: job.reporter || job.reporterName || '',
       ticketReporterName: approveMeta.ticketReporterName,
       targetRoles: approveMeta.targetRoles,
@@ -2295,19 +2413,21 @@ const TrackUI = (() => {
       tabType: 'project',
       ticketId: jobId,
       rowIndex: job.originalIndex,
-      status: 'อนุมัติแล้ว',
+      status: newStatus,
       technician: approverName,
       reporter: approveMeta.ticketReporterName,
       reporterEmail: approveMeta.targetUserEmail,
-      detail: `[อนุมัติแล้ว] ${formValues.note}${formValues.budget ? ` (งบประมาณ: ${formValues.budget} บาท)` : ''}`
+      fixDetail: `${formValues.closeNow ? '[อนุมัติและปิดโครงการ]' : '[อนุมัติแล้ว]'} ${formValues.note}${formValues.budget ? ` (งบประมาณ: ${formValues.budget} บาท)` : ''}`,
+      cost: formValues.budget || '',
+      detail: `${formValues.closeNow ? '[อนุมัติและปิดโครงการ]' : '[อนุมัติแล้ว]'} ${formValues.note}${formValues.budget ? ` (งบประมาณ: ${formValues.budget} บาท)` : ''}`
     }).catch(sheetErr => console.warn('Sync approve to Sheet backup warning:', sheetErr));
   }
 
-  // ---------- ฟังก์ชันไม่อนุมัติ / ส่งกลับแก้ไขโครงการ (สำหรับผู้บริหาร) ----------
+  // ---------- ฟังก์ชันไม่อนุมัติ / ส่งกลับแก้ไขโครงการ (สำหรับผู้บริหาร / หัวหน้าช่าง / แอดมิน) ----------
   async function rejectProject(jobId) {
     const role = getUserRole();
-    if (role !== 'Executive' && role !== 'Admin') {
-      Swal.fire('ไม่มีสิทธิ์', 'เฉพาะผู้บริหารหรือผู้ดูแลระบบเท่านั้น', 'warning');
+    if (!canApproveProject(role)) {
+      Swal.fire('ไม่มีสิทธิ์', 'เฉพาะผู้บริหาร หัวหน้าช่าง (Supervisor) หรือผู้ดูแลระบบเท่านั้น', 'warning');
       return;
     }
     const job = state.jobs.find(j => j.id === jobId);
@@ -2345,7 +2465,9 @@ const TrackUI = (() => {
 
     if (!formValues) return;
 
-    const rejectorName = ((typeof currentTeacher === 'string' && currentTeacher) || (localStorage.getItem('logged_teacher') || 'ผู้บริหาร')).trim();
+    const rejRoleKey = normalizeRoleKey(role);
+    const rejDefaultTitle = rejRoleKey === 'supervisor' ? 'หัวหน้าช่าง' : (rejRoleKey === 'admin' ? 'ผู้ดูแลระบบ' : 'ผู้บริหาร');
+    const rejectorName = ((typeof currentTeacher === 'string' && currentTeacher) || (localStorage.getItem('logged_teacher') || rejDefaultTitle)).trim();
 
     const targetDocId = docIdOf(job, jobId);
     const updatePayload = {
@@ -2374,11 +2496,14 @@ const TrackUI = (() => {
       });
     }
 
-    job.docId = targetDocId;
-    job.status = 'ไม่อนุมัติ';
-    job.step = 3;
-    job.group = 'done';
-    open(jobId);
+    const liveRej = state.jobs.find(j => j.id === jobId || j.docId === targetDocId) || job;
+    liveRej.docId = targetDocId;
+    liveRej.status = 'ไม่อนุมัติ';
+    liveRej.approvalNote = formValues.note;
+    liveRej.rejectedBy = rejectorName;
+    liveRej.step = 3;
+    liveRej.group = 'done';
+    await open(jobId);
 
     Swal.close();
     Swal.fire({
@@ -2414,6 +2539,7 @@ const TrackUI = (() => {
       technician: rejectorName,
       reporter: rejectMeta.ticketReporterName,
       reporterEmail: rejectMeta.targetUserEmail,
+      fixDetail: `[ไม่อนุมัติ] ${formValues.note}`,
       detail: `[ไม่อนุมัติ] ${formValues.note}`
     }).catch(sheetErr => console.warn('Sync reject to Sheet backup warning:', sheetErr));
   }
@@ -3362,6 +3488,7 @@ const TrackUI = (() => {
     toggleArchived,
     assignTech,
     closeJob,
+    closeProject: jobId => closeJob(jobId),
     approveProject,
     rejectProject,
     submitChat,

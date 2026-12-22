@@ -397,8 +397,7 @@ const NotificationHub = (function () {
     const isProject = type === 'project' || /^(PRJ\d*-|PROJ)/i.test(tid);
 
     if (/ยกเลิก|ไม่อนุมัติ|ปฏิเสธ/.test(s)) return true;
-    if (/เสร็จ|เรียบร้อย|ปิดงาน|คืนเรียบร้อย|คืนอุปกรณ์/.test(s)) return true;
-    if (isProject && /อนุมัติ/.test(s) && !/^รอ/.test(s)) return true;
+    if (/เสร็จ|เรียบร้อย|ปิดงาน|ปิดโครงการ|คืนเรียบร้อย|คืนอุปกรณ์/.test(s)) return true;
     return false;
   }
 
@@ -487,8 +486,10 @@ const NotificationHub = (function () {
     const isWaitingAssign = !hasTech && (status === 'รอดำเนินการ' || status === 'รอมอบหมาย');
 
     let titlePrefix = '⏳ งานค้างรอดำเนินการ';
-    if (type === 'project' && status.includes('อนุมัติ')) {
+    if (type === 'project' && /อนุมัติ/.test(status) && (/^รอ/.test(status) || status.includes('พิจารณา'))) {
       titlePrefix = '📋 โครงการรออนุมัติ';
+    } else if (type === 'project' && /อนุมัติ/.test(status)) {
+      titlePrefix = '🏗️ โครงการอนุมัติแล้ว (รอปิดโครงการ)';
     } else if (isWaitingAssign) {
       titlePrefix = '⏳ รอดำเนินการ/มอบหมาย';
     } else if (status.includes('กำลัง')) {

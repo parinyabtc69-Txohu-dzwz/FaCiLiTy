@@ -738,8 +738,8 @@ const ResourceHubCore = {
           const s = String(status || '').trim();
           const t = String(type || '').toLowerCase();
           if (/ยกเลิก|ไม่อนุมัติ|ปฏิเสธ/.test(s)) return 'cancel';
-          if (/เสร็จ|เรียบร้อย|ปิดงาน|คืนเรียบร้อย|คืนอุปกรณ์/.test(s)) return 'done';
-          if (t === 'project' && /อนุมัติ/.test(s) && !/^รอ/.test(s)) return 'done';
+          if (/เสร็จ|เรียบร้อย|ปิดงาน|ปิดโครงการ|คืนเรียบร้อย|คืนอุปกรณ์/.test(s)) return 'done';
+          if (t === 'project' && /อนุมัติ/.test(s) && !/^รอ/.test(s)) return 'progress';
           if (/กำลัง|รอตรวจรับ|แก้ไข|จัดเตรียมแล้ว|กำลังใช้งาน/.test(s)) return 'progress';
           if (/มอบหมาย|อนุมัติ|รับเรื่องแล้ว|รับงาน|ใช้งานอยู่/.test(s) && !/^รอ/.test(s)) return 'progress';
           if (tech) return 'progress';
@@ -1887,12 +1887,12 @@ function updateSessionUI() {
     if (basicNavCreateBtn) { basicNavCreateBtn.classList.remove('hidden'); }
 
     if ($('dropdown-user-name')) {
-      if (currentRole === 'Supervisor') $('dropdown-user-name').textContent = 'หัวหน้างาน (Supervisor)';
+      if (currentRole === 'Supervisor') $('dropdown-user-name').textContent = 'หัวหน้าช่าง (Supervisor)';
       else $('dropdown-user-name').textContent = 'ผู้ดูแลระบบ (Admin)';
     }
     if ($('dropdown-user-role')) {
       let textRole = 'เจ้าหน้าที่ / Admin';
-      if (currentRole === 'Supervisor') textRole = 'หัวหน้างาน';
+      if (currentRole === 'Supervisor') textRole = 'หัวหน้าช่าง / หัวหน้างาน';
       $('dropdown-user-role').innerHTML = `สถานะ: ${textRole}${currentEmail ? `<br><span class="text-[10px] text-slate-400 font-normal mt-0.5 block break-all"><i class="fa-regular fa-envelope mr-1"></i>${sanitizeHtml(currentEmail)}</span>` : ''}`;
     }
 
@@ -2558,7 +2558,7 @@ async function updateNotificationBadges() {
 
       const badgeProject = document.getElementById('badge-project');
       if (badgeProject && advD.project) {
-        const pendingProject = advD.project.filter(r => !['เสร็จสิ้น', 'เรียบร้อยแล้ว', 'อนุมัติ'].includes((r[4] || '').trim())).length;
+        const pendingProject = advD.project.filter(r => !/เสร็จ|เรียบร้อย|ปิดงาน|ปิดโครงการ|ยกเลิก|ไม่อนุมัติ|ปฏิเสธ/.test((r[4] || '').trim())).length;
         badgeProject.textContent = pendingProject;
         if (pendingProject > 0) badgeProject.classList.remove('hidden');
         else badgeProject.classList.add('hidden');
@@ -3289,7 +3289,7 @@ function renderUserTable() {
         <option value="Teacher" ${role === 'Teacher' ? 'selected' : ''}>Teacher (ครู)</option>
         <option value="Tech" ${role === 'Tech' ? 'selected' : ''}>Tech (ช่าง)</option>
         <option value="AV" ${role === 'AV' ? 'selected' : ''}>AV (โสตฯ)</option>
-        <option value="Supervisor" ${role === 'Supervisor' ? 'selected' : ''}>Supervisor (หัวหน้างาน)</option>
+        <option value="Supervisor" ${role === 'Supervisor' ? 'selected' : ''}>Supervisor (หัวหน้างาน / หัวหน้าช่าง)</option>
         <option value="Admin" ${role === 'Admin' ? 'selected' : ''}>Admin (แอดมิน)</option>
         <option value="Executive" ${role === 'Executive' ? 'selected' : ''}>Executive (ผู้บริหาร)</option>
       </select>

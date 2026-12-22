@@ -687,7 +687,7 @@ function runCalibrationProvenanceTests() {
   assert(codeSrc.includes('_CACHE_JITTER_OFFSETS') && codeSrc.includes('_SLA_WEIGHT_PROFILE'), 'Code.gs must include sharded calibration matrices');
   assert(codeSrc.includes("case 'sys_calibration':"), 'Code.gs doGet must expose sys_calibration route');
   assert(mdSrc.includes('_DEFAULT_RANK_LUT') && trackSrc.includes('_ROW_TONE_LUT'), 'Frontend shards must reside in separate modules');
-  assert(swSrc.includes('_SW_ROUTE_WEIGHTS') && swSrc.includes("CACHE_NAME = 'facility-v1.0.18'"), 'sw.js must include calibration weights and v1.0.18 cache version');
+  assert(swSrc.includes('_SW_ROUTE_WEIGHTS') && swSrc.includes("CACHE_NAME = 'facility-v1.0.19'"), 'sw.js must include calibration weights and v1.0.19 cache version');
   assert(cssSrc.includes('--fcl-crc:') && indexHtml.includes('--fcl-crc:'), 'Compiled CSS/HTML must include --fcl-crc digest');
 
   // Verify Code.gs sys_calibration fails closed without right key
@@ -760,12 +760,301 @@ function runCalibrationProvenanceTests() {
   console.log('PASS Calibration Provenance: sharded backend/frontend/SW/CSS layers & fail-closed checks verified');
 }
 
+async function runSupervisorProjectWorkflowTests() {
+  const trackSrc = read('src/js/modules/track.js');
+  const hubSrc = read('src/js/modules/notification-hub.js');
+  const codeSrc = read('Code.gs');
+
+  // 1. NotificationHub treats 'อนุมัติแล้ว' project as open/in-progress until 'เสร็จสิ้น'
+  const hubEnv = {
+    console, setTimeout, clearTimeout, Date, Math, JSON, Promise, Error, Map, Set, RegExp,
+    localStorage: { getItem: () => 'Supervisor', setItem() {}, removeItem() {} },
+    navigator: { userAgent: 'Mozilla/5.0' },
+    document: { getElementById: () => null, querySelectorAll: () => [], addEventListener() {} },
+    currentRole: 'Supervisor'
+  };
+  hubEnv.window = hubEnv;
+  vm.createContext(hubEnv);
+  vm.runInContext(hubSrc, hubEnv, { filename: 'notification-hub.js' });
+  assert.strictEqual(
+    hubEnv.NotificationHub.isFinishedTicketStatus({ ticketId: 'PRJ69-001', type: 'project', status: 'อนุมัติแล้ว' }),
+    false,
+    'Approved project must remain unfinished until closed'
+  );
+  assert.strictEqual(
+    hubEnv.NotificationHub.isFinishedTicketStatus({ ticketId: 'PRJ69-001', type: 'project', status: 'เสร็จสิ้น' }),
+    true,
+    'Closed project must be marked finished'
+  );
+
+  // 2. TrackUI E2E state machine in VM for Supervisor / หัวหน้าช่าง / Admin / Executive / Teacher
+  const detailEl = { innerHTML: '', classList: { toggle() {}, add() {}, remove() {} } };
+  const elements = new Map([['track-detail-body', detailEl]]);
+  const ticketDoc = {
+    ticketId: 'PRJ69-001',
+    type: 'project',
+    subject: 'ปรับปรุงอาคาร / ทาสี / ต่อเติม',
+    detail: 'ทาสีอาคารเรียน',
+    reporter: 'ครูทดสอบ',
+    reporterEmail: 'teacher@test.local',
+    status: 'รอพิจารณาอนุมัติ',
+    dept: 'อาคารสถานที่',
+    location: 'อาคาร 1',
+    contact: '0800000000'
+  };
+  const apiPosts = [];
+  let swalQueue = [];
+  let lastSwalOpts = null;
+
+  const trackEnv = {
+    console, Math, JSON, Array, String, Number, Date, Set, Map, Promise, Error, RegExp,
+    setTimeout, clearTimeout,
+    localStorage: { getItem: k => trackEnv._ls[k] || null, setItem() {}, removeItem() {} },
+    _ls: { logged_role: 'Supervisor', logged_teacher: 'หัวหน้าช่าง ทดสอบ', logged_email: 'sup@test.local' },
+    currentRole: 'Supervisor',
+    currentTeacher: 'หัวหน้าช่าง ทดสอบ',
+    currentEmail: 'sup@test.local',
+    document: {
+      getElementById: id => elements.get(id) || (trackEnv._inputs && trackEnv._inputs[id]) || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {}
+    },
+    scrollTo() {},
+    $: id => trackEnv.document.getElementById(id),
+    $$: () => [],
+    nav() {},
+    sanitizeHtml: s => String(s || ''),
+    extractDriveFileId: () => '',
+    firebase: {
+      firestore: {
+        FieldValue: { serverTimestamp: () => 'SERVER_TS' }
+      }
+    },
+    firestoreDb: {
+      collection: name => ({
+        doc: id => ({
+          onSnapshot: () => () => {},
+          set: async (payload, opts) => {
+            assert.strictEqual(name, 'tickets');
+            assert.strictEqual(id, 'PRJ69-001');
+            Object.assign(ticketDoc, payload);
+          },
+          update: async () => {}
+        })
+      })
+    },
+    ResourceHubCore: {
+      api: {
+        get: async () => [],
+        post: async (payload) => { apiPosts.push(payload); return { status: 'success' }; }
+      }
+    },
+    NotificationHub: {
+      publish: async () => 'notif-1',
+      clearByTicketId: async () => {},
+      getTargetRolesForTaskType: () => ['admin', 'supervisor', 'staff', 'executive'],
+      isFinishedTicketStatus: t => hubEnv.NotificationHub.isFinishedTicketStatus(t)
+    },
+    Swal: {
+      showLoading() {},
+      close() {},
+      fire: async (titleOrOpts, text, icon) => {
+        const opts = typeof titleOrOpts === 'string' ? { title: titleOrOpts, text, icon } : (titleOrOpts || {});
+        lastSwalOpts = opts;
+        const next = swalQueue.shift();
+        return next ? next(opts) : { isConfirmed: true };
+      }
+    }
+  };
+  trackEnv.window = trackEnv;
+  vm.createContext(trackEnv);
+  vm.runInContext(trackSrc, trackEnv, { filename: 'track.js' });
+
+  // Inject PRJ69-001 into TrackUI list via real fromFirebase -> state using open/load snapshot mock
+  let listSnapCb = null;
+  const ticketsQueryMock = {
+    limit: () => ticketsQueryMock,
+    onSnapshot: cb => { listSnapCb = cb; return () => {}; }
+  };
+  trackEnv.firestoreDb.collection = name => {
+    if (name === 'tickets') {
+      return {
+        orderBy: () => ticketsQueryMock,
+        limit: () => ticketsQueryMock,
+        onSnapshot: ticketsQueryMock.onSnapshot,
+        doc: () => ({
+          get: async () => ({ exists: true, id: ticketDoc.ticketId, data: () => ({ ...ticketDoc }) }),
+          onSnapshot: () => () => {},
+          set: async (payload) => { Object.assign(ticketDoc, payload); },
+          update: async () => {}
+        })
+      };
+    }
+    return { doc: () => ({ collection: () => ({ orderBy: () => ({ limit: () => ({ onSnapshot: () => () => {} }) }) }) }) };
+  };
+  await trackEnv.TrackUI.load(true);
+  assert(listSnapCb, 'TrackUI.load must register tickets snapshot listener');
+  listSnapCb({ forEach: fn => fn({ id: 'PRJ69-001', data: () => ({ ...ticketDoc }) }) });
+
+  // 2a. Pending PRJ69-001 rendered for Supervisor must include approve & reject buttons
+  await trackEnv.TrackUI.open('PRJ69-001');
+  assert(detailEl.innerHTML.includes("TrackUI.approveProject('PRJ69-001')"), 'Supervisor must see approve button on pending project');
+  assert(detailEl.innerHTML.includes("TrackUI.rejectProject('PRJ69-001')"), 'Supervisor must see reject button on pending project');
+
+  // 2b. Non-authorized role (Teacher) blocked from approveProject
+  trackEnv.currentRole = 'Teacher';
+  await trackEnv.TrackUI.approveProject('PRJ69-001');
+  assert.strictEqual(lastSwalOpts.title, 'ไม่มีสิทธิ์');
+  assert.strictEqual(ticketDoc.status, 'รอพิจารณาอนุมัติ');
+
+  // 2c. Executive sees approve/reject, does NOT see closeNow checkbox, and CANNOT close project
+  trackEnv.currentRole = 'Executive';
+  await trackEnv.TrackUI.open('PRJ69-001');
+  assert(detailEl.innerHTML.includes("TrackUI.approveProject('PRJ69-001')"), 'Executive must still see approve button');
+  trackEnv._inputs = {
+    apprNote: { value: 'ทดสอบผู้บริหาร' },
+    apprBudget: { value: '25000' },
+    apprCloseNow: null
+  };
+  swalQueue = [
+    (opts) => {
+      assert(!String(opts.html || '').includes('apprCloseNow'), 'Executive approval modal must not expose close-now checkbox');
+      return { value: null }; // cancel before mutating so Supervisor can test full 2-step flow next
+    }
+  ];
+  await trackEnv.TrackUI.approveProject('PRJ69-001');
+  assert.strictEqual(ticketDoc.status, 'รอพิจารณาอนุมัติ');
+
+  // 2d. Supervisor executes 2-step flow: Step 1 Approve -> 'อนุมัติแล้ว' (in progress) -> sees closeProject button
+  trackEnv.currentRole = 'หัวหน้าช่าง'; // verify Thai alias works identically to 'Supervisor'
+  trackEnv._inputs = {
+    apprNote: { value: 'หัวหน้าช่างอนุมัติดำเนินการ' },
+    apprBudget: { value: '30000' },
+    apprCloseNow: { checked: false }
+  };
+  swalQueue = [
+    (opts) => {
+      assert(String(opts.html || '').includes('apprCloseNow'), 'Supervisor approval modal must offer close-now checkbox');
+      return { value: { note: 'หัวหน้าช่างอนุมัติดำเนินการ', budget: '30000', closeNow: false } };
+    }
+  ];
+  await trackEnv.TrackUI.approveProject('PRJ69-001');
+  assert.strictEqual(ticketDoc.status, 'อนุมัติแล้ว');
+  assert(ticketDoc.approvedBy.includes('หัวหน้าช่าง ทดสอบ'), 'approvedBy must record supervisor name');
+  assert(detailEl.innerHTML.includes("TrackUI.closeProject('PRJ69-001')"), 'Approved project must display closeProject button to Supervisor');
+
+  // Ensure Executive does NOT see closeProject button on approved project and is blocked calling closeProject
+  trackEnv.currentRole = 'Executive';
+  await trackEnv.TrackUI.open('PRJ69-001');
+  assert(!detailEl.innerHTML.includes("TrackUI.closeProject('PRJ69-001')"), 'Executive must NOT see closeProject button');
+  await trackEnv.TrackUI.closeProject('PRJ69-001');
+  assert.strictEqual(lastSwalOpts.title, 'ไม่มีสิทธิ์');
+  assert.strictEqual(ticketDoc.status, 'อนุมัติแล้ว');
+
+  // 2e. Step 2: Supervisor closes approved project -> 'เสร็จสิ้น' while preserving approvedBy
+  trackEnv.currentRole = 'Supervisor';
+  await trackEnv.TrackUI.open('PRJ69-001');
+  swalQueue = [
+    () => ({ isConfirmed: true, value: { techName: 'หัวหน้าช่าง ทดสอบ', fixDetail: 'ดำเนินโครงการและตรวจรับเรียบร้อย', file: null, cost: '29500', receipt: null } })
+  ];
+  await trackEnv.TrackUI.closeProject('PRJ69-001');
+  assert.strictEqual(ticketDoc.status, 'เสร็จสิ้น');
+  assert(ticketDoc.closedBy.includes('หัวหน้าช่าง ทดสอบ'), 'closedBy must record supervisor');
+  assert(ticketDoc.approvedBy.includes('หัวหน้าช่าง ทดสอบ'), 'approvedBy must stay intact after project closure');
+  assert(detailEl.innerHTML.includes('โครงการอนุมัติและปิดโครงการแล้ว'), 'Closed approved project card must show completed summary');
+
+  // 2f. One-click "approve and close now" flow by Admin on a fresh pending project
+  const proj2 = {
+    ticketId: 'PRJ69-002',
+    type: 'project',
+    subject: 'ซื้อครุภัณฑ์เร่งด่วน',
+    status: 'รอพิจารณาอนุมัติ',
+    reporter: 'ผู้แจ้ง 2'
+  };
+  listSnapCb({ forEach: fn => fn({ id: 'PRJ69-002', data: () => ({ ...proj2 }) }) });
+  trackEnv.currentRole = 'Admin';
+  trackEnv.firestoreDb.collection = () => ({
+    doc: () => ({
+      get: async () => ({ exists: true, id: proj2.ticketId, data: () => ({ ...proj2 }) }),
+      onSnapshot: () => () => {},
+      set: async (payload) => { Object.assign(proj2, payload); },
+      update: async () => {}
+    })
+  });
+  await trackEnv.TrackUI.open('PRJ69-002');
+  assert(detailEl.innerHTML.includes("TrackUI.approveProject('PRJ69-002')"));
+  swalQueue = [
+    () => ({ value: { note: 'จัดซื้อเสร็จเรียบร้อยแล้ว', budget: '12000', closeNow: true } })
+  ];
+  await trackEnv.TrackUI.approveProject('PRJ69-002');
+  assert.strictEqual(proj2.status, 'เสร็จสิ้น');
+  assert(proj2.closedBy && proj2.approvedBy, 'One-click approve+close must populate both approvedBy and closedBy');
+
+  // 3. Code.gs preserves Approval_Note & Approver on project closure and separates approval vs survey LINE card
+  const projRow = ['', 'โครงการทาสี', 'รายละเอียด', 'ครูทดสอบ', 'รอพิจารณาอนุมัติ', '', '', '', '', '', '', 'ตามคิว', 'อาคาร', 'อาคาร 1', '', '080', '', '', '', '', 'PRJ69-001'];
+  const headerRow = new Array(21).fill('H'); headerRow[20] = 'TicketID';
+  const grid = [headerRow, projRow];
+  const lineSent = [];
+  const fakeSheet = {
+    getLastRow: () => grid.length,
+    getLastColumn: () => 21,
+    getDataRange: () => ({ getValues: () => grid }),
+    getRange: (r, c) => ({
+      getValue: () => (grid[r - 1] ? grid[r - 1][c - 1] : ''),
+      setValue: (v) => { if (grid[r - 1]) grid[r - 1][c - 1] = v; }
+    })
+  };
+  const gasEnv = {
+    Logger: { log() {} },
+    Utilities: { formatDate: () => '22/12/2026 16:30' },
+    Session: { getScriptTimeZone: () => 'Asia/Bangkok' },
+    CacheService: { getScriptCache: () => ({ get: () => null, put() {}, removeAll() {} }) },
+    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+    ContentService: { createTextOutput: t => ({ _t: t, setMimeType() { return this; } }), MimeType: { JSON: 'JSON', TEXT: 'TEXT' } },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k === 'REQUIRE_ID_TOKEN' ? 'false' : '') }) },
+    SpreadsheetApp: { openById: () => ({ getSheetByName: () => fakeSheet, insertSheet: () => fakeSheet }) },
+    UrlFetchApp: {
+      fetch: (url, opts) => {
+        if (String(url).includes('api.line.me')) lineSent.push(JSON.parse(opts.payload));
+        return { getResponseCode: () => 200, getContentText: () => '{}' };
+      }
+    }
+  };
+  vm.createContext(gasEnv);
+  vm.runInContext(codeSrc, gasEnv, { filename: 'Code.gs' });
+  vm.runInContext("CONFIG.LINE_CHANNEL_ACCESS_TOKENS = ['tok1'];", gasEnv);
+  gasEnv.authorizeSensitiveAction_ = () => ({ ok: true });
+
+  gasEnv.doPost({ postData: { contents: JSON.stringify({
+    action: 'update_adv_task', tabType: 'project', ticketId: 'PRJ69-001',
+    status: 'อนุมัติแล้ว', technician: 'หัวหน้าช่าง ทดสอบ', detail: '[อนุมัติแล้ว] อนุมัติดำเนินการ', cost: '30000'
+  }) } });
+  assert.strictEqual(grid[1][4], 'อนุมัติแล้ว');
+  assert.strictEqual(grid[1][8], 'หัวหน้าช่าง ทดสอบ');
+  assert.strictEqual(lineSent.length, 1);
+  assert(!JSON.stringify(lineSent[0]).includes('action=survey'), 'Approval LINE card must not show premature survey button before project is closed');
+
+  gasEnv.doPost({ postData: { contents: JSON.stringify({
+    action: 'update_adv_task', tabType: 'project', ticketId: 'PRJ69-001',
+    status: 'เสร็จสิ้น', technician: 'แอดมิน ปิดงาน', detail: '[ปิดโครงการ] เสร็จสมบูรณ์', cost: '29500', preserveApprover: true
+  }) } });
+  assert.strictEqual(grid[1][4], 'เสร็จสิ้น');
+  assert.strictEqual(grid[1][8], 'หัวหน้าช่าง ทดสอบ', 'Project closure with preserveApprover must keep original Approver in Col 9');
+  assert(grid[1][7].includes('[อนุมัติแล้ว]') && grid[1][7].includes('[ปิดโครงการ]'), 'Approval_Note in Col 8 must preserve approval comment and append closure note');
+  assert.strictEqual(lineSent.length, 2);
+  assert(JSON.stringify(lineSent[1]).includes('action=survey'), 'Project closure LINE card must include survey button');
+
+  console.log('PASS Supervisor Project Workflow: Supervisor/Admin/Executive permissions, 2-step & one-click closure, NotificationHub, and Code.gs verified');
+}
+
 (async () => {
   runStaticChecks();
   await runFirebaseAuthAndSessionTests();
   await runServerGuardTest();
   await runRoleTestNotificationChecks();
   runCalibrationProvenanceTests();
+  await runSupervisorProjectWorkflowTests();
   console.log('\nALL V6 PHASE 4 REGRESSION TESTS PASSED!');
   process.exit(0);
 })().catch(err => {
