@@ -722,6 +722,7 @@ const TrackUI = (() => {
         entries.forEach(({ id, data }) => {
           jobs.push(fromFirebase(data, id));
         });
+        jobs.sort((a, b) => (b.created ? b.created.getTime() : 0) - (a.created ? a.created.getTime() : 0));
         state.rawDocCount = entries.length;
         state.jobs = jobs;
         state.loaded = true;
@@ -749,26 +750,51 @@ const TrackUI = (() => {
           applyTicketEntries(docs || []);
         });
       } else {
-        // ดึงข้อมูล Real-time จาก Firebase Collection 'tickets' แบบจำกัดจำนวนเพื่อประหยัด Read Quota
+        // ดึงข้อมูล Real-time จาก Firebase Collection 'tickets' โดยจำกัดขอบเขตตามบทบาทให้ตรงกับ firestore.rules
+        const roleKeyLoad = normalizeRoleKey(getUserRole());
+        const isStaffLoad = ['admin', 'supervisor', 'staff', 'tech', 'av', 'executive'].includes(roleKeyLoad);
+        const myEmailLoad = ((typeof currentEmail === 'string' ? currentEmail : '') || (localStorage.getItem('logged_email') || '')).trim().toLowerCase();
         const ticketsRef = window.firestoreDb.collection('tickets');
-        const ticketsQuery = (typeof ticketsRef.orderBy === 'function' && typeof ticketsRef.limit === 'function')
-          ? ticketsRef.orderBy('createdAt', 'desc').limit(state.ticketLimit)
-          : (typeof ticketsRef.orderBy === 'function' ? ticketsRef.orderBy('createdAt', 'desc') : ticketsRef);
 
-        unsubscribeTickets = ticketsQuery
-          .onSnapshot((snapshot) => {
+        if (!isStaffLoad) {
+          if (!myEmailLoad) {
+            applyTicketEntries([]);
+            return;
+          }
+          const teacherQuery = (typeof ticketsRef.where === 'function')
+            ? (typeof ticketsRef.limit === 'function' ? ticketsRef.where('reporterEmail', '==', myEmailLoad).limit(state.ticketLimit) : ticketsRef.where('reporterEmail', '==', myEmailLoad))
+            : ticketsRef;
+          unsubscribeTickets = teacherQuery.onSnapshot((snapshot) => {
             const entries = [];
             snapshot.forEach(doc => {
               entries.push({ id: doc.id, data: doc.data() || {} });
             });
             applyTicketEntries(entries);
-
-            // ยกเลิก auto-reindex อัตโนมัติตอนโหลด เพื่อป้องกันหลายเครื่องแก้ไข doc ID ชนกัน (ให้ Admin กด reindexTickets เองได้เท่านั้น)
           }, (err) => {
             console.error("Firebase listen error:", err);
             state.loading = false;
             if (btn) btn.querySelector('i')?.classList.remove('fa-spin');
           });
+        } else {
+          const ticketsQuery = (typeof ticketsRef.orderBy === 'function' && typeof ticketsRef.limit === 'function')
+            ? ticketsRef.orderBy('createdAt', 'desc').limit(state.ticketLimit)
+            : (typeof ticketsRef.orderBy === 'function' ? ticketsRef.orderBy('createdAt', 'desc') : ticketsRef);
+
+          unsubscribeTickets = ticketsQuery
+            .onSnapshot((snapshot) => {
+              const entries = [];
+              snapshot.forEach(doc => {
+                entries.push({ id: doc.id, data: doc.data() || {} });
+              });
+              applyTicketEntries(entries);
+
+              // ยกเลิก auto-reindex อัตโนมัติตอนโหลด เพื่อป้องกันหลายเครื่องแก้ไข doc ID ชนกัน (ให้ Admin กด reindexTickets เองได้เท่านั้น)
+            }, (err) => {
+              console.error("Firebase listen error:", err);
+              state.loading = false;
+              if (btn) btn.querySelector('i')?.classList.remove('fa-spin');
+            });
+        }
       }
 
     } catch (e) {
@@ -1065,13 +1091,13 @@ const TrackUI = (() => {
       }
 
       return `
-      <div onclick="TrackUI.open('${j.id}')" role="button" tabindex="0" id="track-item-${j.id}"
+      <div data-ticket-id="${esc(j.id)}" onclick="TrackUI.open(this.dataset.ticketId)" role="button" tabindex="0" id="track-item-${esc(j.id)}"
         class="w-full text-left px-4 py-3.5 rounded-2xl border ${mine ? 'border-[#265D5A]/40 bg-[#F3FCFA]' : 'border-slate-200/90 bg-white'} hover:border-[#265D5A]/50 hover:bg-slate-50 hover:shadow-md hover:-translate-y-0.5 transition-all group shadow-sm flex flex-col md:flex-row md:items-center gap-2 md:gap-4 cursor-pointer select-none">
         
         <!-- ฝั่งซ้าย: จุดสถานะ, รหัสงาน, ป้ายประเภท, ป้ายกำหนดเวลางาน, ป้ายงานของฉัน -->
         <div class="flex items-center gap-2.5 shrink-0 flex-wrap sm:flex-nowrap">
           <span class="w-2.5 h-2.5 rounded-full ${dotCls} shrink-0" title="${esc(j.status)}"></span>
-          <span class="font-mono text-xs font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md shrink-0">#${j.id}</span>
+          <span class="font-mono text-xs font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md shrink-0">#${esc(j.id)}</span>
           <span class="text-[11px] px-2 py-0.5 rounded-md ${t.chip} shrink-0 font-medium"><i class="fa-solid ${t.icon} mr-1"></i>${t.label}</span>
           ${urgencyBadge(j.urgency)}
           ${mine ? '<span class="text-[10px] px-2 py-0.5 rounded-md bg-[#265D5A] text-white font-medium shrink-0">งานของฉัน</span>' : ''}
@@ -1098,18 +1124,18 @@ const TrackUI = (() => {
           <div class="hidden md:group-hover:flex items-center gap-1.5 absolute right-0 transition-all">
             <!-- 0. เตือนช่าง (เฉพาะงานที่มีช่างแล้วแต่ยังไม่เริ่มทำ) -->
             ${isUnstartedAssigned ? `
-            <button type="button" onclick="TrackUI.pingTech('${j.id}', event)" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition-colors" title="สะกิดเตือนช่างทาง LINE">
+            <button type="button" data-ticket-id="${esc(j.id)}" onclick="TrackUI.pingTech(this.dataset.ticketId, event)" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition-colors" title="สะกิดเตือนช่างทาง LINE">
               <i class="fa-solid fa-bell text-sm"></i>
             </button>` : ''}
 
             <!-- 1. Snooze / Urgency นาฬิกา (เฉพาะช่างที่รับผิดชอบ/หัวหน้า/แอดมิน) -->
             ${canSnoozeJob(j) ? `
-            <button type="button" onclick="TrackUI.openSnooze('${j.id}', event)" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition-colors" title="ตั้งเตือน / ปรับความเร่งด่วน">
+            <button type="button" data-ticket-id="${esc(j.id)}" onclick="TrackUI.openSnooze(this.dataset.ticketId, event)" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition-colors" title="ตั้งเตือน / ปรับความเร่งด่วน">
               <i class="fa-regular fa-clock text-sm"></i>
             </button>` : ''}
 
             <!-- 2. Delete ถังขยะ (ตรวจสอบสิทธิ์) -->
-            <button type="button" onclick="TrackUI.deleteJob('${j.id}', event)" class="w-8 h-8 rounded-full flex items-center justify-center ${userCanDelete ? 'text-slate-500 hover:text-rose-600 hover:bg-rose-100' : 'text-slate-300 cursor-not-allowed hover:bg-slate-100'}" title="${userCanDelete ? 'ลบงานนี้' : 'ไม่มีสิทธิ์ลบ (เฉพาะผู้แจ้ง/หัวหน้างาน/แอดมิน)'}">
+            <button type="button" data-ticket-id="${esc(j.id)}" onclick="TrackUI.deleteJob(this.dataset.ticketId, event)" class="w-8 h-8 rounded-full flex items-center justify-center ${userCanDelete ? 'text-slate-500 hover:text-rose-600 hover:bg-rose-100' : 'text-slate-300 cursor-not-allowed hover:bg-slate-100'}" title="${userCanDelete ? 'ลบงานนี้' : 'ไม่มีสิทธิ์ลบ (เฉพาะผู้แจ้ง/หัวหน้างาน/แอดมิน)'}">
               <i class="fa-regular fa-trash-can text-sm"></i>
             </button>
           </div>
@@ -1163,9 +1189,9 @@ const TrackUI = (() => {
   }
 
   function imageBlock(url, caption) {
-    if (!url) return '';
+    if (!url || !isUrl(url)) return '';
     const safeCaption = esc(caption);
-    return `<button onclick="showImageModal('${esc(url)}')" class="group relative block rounded-xl overflow-hidden border border-slate-200 bg-slate-50 w-full sm:w-56">
+    return `<button type="button" data-url="${esc(url)}" onclick="showImageModal(this.dataset.url)" class="group relative block rounded-xl overflow-hidden border border-slate-200 bg-slate-50 w-full sm:w-56">
       <img src="${driveThumb(url)}" alt="${safeCaption}" class="w-full h-40 object-cover group-hover:scale-105 transition-transform" loading="lazy"
         onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'h-40 flex items-center justify-center text-slate-400 text-sm',innerHTML:'<i class=&quot;fa-solid fa-image mr-2&quot;></i>เปิดดูรูปภาพ'}))">
       <span class="absolute bottom-0 inset-x-0 bg-gradient-to-t from-black/60 to-transparent text-white text-xs p-2 text-left">
@@ -1216,7 +1242,7 @@ const TrackUI = (() => {
                 <div class="text-[11px] text-slate-500 mt-0.5">ระบบจะแจ้งเตือนช่างทาง LINE กลุ่มรอบเช้า 08:30 น. หรือกดสะกิดเตือนได้ทันที</div>
               </div>
             </div>
-            <button type="button" onclick="TrackUI.pingTech('${job.id}', event)"
+            <button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.pingTech(this.dataset.ticketId, event)"
               class="px-3.5 py-2 rounded-xl ${isUrgent ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'} text-white font-medium text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition shrink-0 w-full sm:w-auto justify-center">
               <i class="fa-solid fa-bell"></i>
               <span>สะกิดเตือนช่าง (LINE)</span>
@@ -1238,7 +1264,7 @@ const TrackUI = (() => {
           <div>ยังไม่มีช่างรับงาน<br><span class="text-xs text-slate-400">เมื่อมีการมอบหมายช่าง ข้อความและปุ่มจัดการจะแสดงที่นี่</span></div>
         </div>
         ${(getUserRole() === 'Supervisor' || getUserRole() === 'Admin') ?
-          `<button onclick="TrackUI.assignTech('${job.id}')" class="bg-[#265D5A] hover:bg-[#1a3f3d] text-white px-4 py-2 rounded-xl text-xs font-bold transition shadow-sm w-full sm:w-auto flex items-center justify-center gap-1.5"><i class="fa-solid fa-user-plus"></i>มอบหมายงาน</button>` : ''}
+          `<button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.assignTech(this.dataset.ticketId)" class="bg-[#265D5A] hover:bg-[#1a3f3d] text-white px-4 py-2 rounded-xl text-xs font-bold transition shadow-sm w-full sm:w-auto flex items-center justify-center gap-1.5"><i class="fa-solid fa-user-plus"></i>มอบหมายงาน</button>` : ''}
       </div>`;
     }
 
@@ -1251,27 +1277,27 @@ const TrackUI = (() => {
       if (!isInProgress) {
         // ขั้นตอนที่ 2: มอบหมายช่างแล้ว แต่ยังไม่เริ่มทำ -> แสดงปุ่มเด่น "รับงาน / เริ่มดำเนินงาน"
         extra = `<div class="mt-4 flex flex-wrap gap-2 justify-end border-t border-[#B0EDE6]/50 pt-3">
-          <button onclick="TrackUI.pingTech('${job.id}', event)" class="bg-amber-500 hover:bg-amber-600 text-white px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold transition shadow-sm flex items-center gap-1.5 active:scale-95" title="ส่งแจ้งเตือนช่างเข้า LINE">
+          <button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.pingTech(this.dataset.ticketId, event)" class="bg-amber-500 hover:bg-amber-600 text-white px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold transition shadow-sm flex items-center gap-1.5 active:scale-95" title="ส่งแจ้งเตือนช่างเข้า LINE">
             <i class="fa-solid fa-bell"></i> <span>เตือนช่าง (LINE)</span>
           </button>
-          <button onclick="TrackUI.startJob('${job.id}')" class="bg-[#265D5A] hover:bg-[#1a3f3d] text-white px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold transition-all shadow-md hover:shadow-lg flex items-center gap-2">
+          <button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.startJob(this.dataset.ticketId)" class="bg-[#265D5A] hover:bg-[#1a3f3d] text-white px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold transition-all shadow-md hover:shadow-lg flex items-center gap-2">
             <i class="fa-solid fa-screwdriver-wrench"></i> <span>รับงาน / เริ่มดำเนินงาน</span>
           </button>
           ${isSupervisor ?
-            `<button onclick="TrackUI.assignTech('${job.id}')" class="bg-white border border-[#265D5A] text-[#265D5A] hover:bg-[#F3FCFA] px-4 py-2.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5"><i class="fa-solid fa-user-pen"></i>เปลี่ยนช่าง</button>` : ''}
+            `<button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.assignTech(this.dataset.ticketId)" class="bg-white border border-[#265D5A] text-[#265D5A] hover:bg-[#F3FCFA] px-4 py-2.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5"><i class="fa-solid fa-user-pen"></i>เปลี่ยนช่าง</button>` : ''}
         </div>`;
       } else {
         // ขั้นตอนที่ 3: กำลังดำเนินการอยู่ -> แสดงปุ่ม "แจ้งความคืบหน้า" และ "ปิดงาน/ปิดโครงการ"
         const closeBtnLabel = job.type === 'project' ? 'ปิดโครงการ / เสร็จสิ้น' : 'ซ่อมเสร็จแล้ว / ปิดงาน';
         extra = `<div class="mt-4 flex flex-wrap gap-2 justify-end border-t border-[#B0EDE6]/50 pt-3">
-          <button onclick="TrackUI.updateProgress('${job.id}')" class="bg-white border border-[#265D5A] text-[#265D5A] hover:bg-[#F3FCFA] px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold transition shadow-sm flex items-center gap-1.5">
+          <button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.updateProgress(this.dataset.ticketId)" class="bg-white border border-[#265D5A] text-[#265D5A] hover:bg-[#F3FCFA] px-4 py-2.5 rounded-xl text-xs md:text-sm font-bold transition shadow-sm flex items-center gap-1.5">
             <i class="fa-solid fa-comment-dots text-emerald-600"></i> <span>แจ้งความคืบหน้า</span>
           </button>
-          <button onclick="TrackUI.closeJob('${job.id}')" class="bg-[#10b981] hover:bg-[#059669] text-white px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold transition-all shadow-md hover:shadow-lg flex items-center gap-2">
+          <button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.closeJob(this.dataset.ticketId)" class="bg-[#10b981] hover:bg-[#059669] text-white px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold transition-all shadow-md hover:shadow-lg flex items-center gap-2">
             <i class="fa-solid fa-check-circle"></i> <span>${closeBtnLabel}</span>
           </button>
           ${isSupervisor ?
-            `<button onclick="TrackUI.assignTech('${job.id}')" class="bg-white border border-slate-300 text-slate-600 hover:bg-slate-50 px-3 py-2.5 rounded-xl text-xs font-semibold transition flex items-center gap-1"><i class="fa-solid fa-user-pen"></i>เปลี่ยนช่าง</button>` : ''}
+            `<button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.assignTech(this.dataset.ticketId)" class="bg-white border border-slate-300 text-slate-600 hover:bg-slate-50 px-3 py-2.5 rounded-xl text-xs font-semibold transition flex items-center gap-1"><i class="fa-solid fa-user-pen"></i>เปลี่ยนช่าง</button>` : ''}
         </div>`;
       }
     }
@@ -1319,10 +1345,10 @@ const TrackUI = (() => {
               <p class="text-xs text-slate-500 leading-relaxed">โครงการนี้รอการตรวจสอบรายละเอียด งบประมาณ และพิจารณาอนุมัติจากผู้บริหารหรือหัวหน้าช่าง</p>
               
               <div class="mt-4 flex flex-wrap gap-2.5">
-                <button onclick="TrackUI.approveProject('${job.id}')" class="bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold transition shadow-sm flex items-center gap-2">
+                <button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.approveProject(this.dataset.ticketId)" class="bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold transition shadow-sm flex items-center gap-2">
                   <i class="fa-solid fa-circle-check text-sm"></i> <span>อนุมัติโครงการ</span>
                 </button>
-                <button onclick="TrackUI.rejectProject('${job.id}')" class="bg-white border border-rose-300 text-rose-600 hover:bg-rose-50 active:scale-[0.98] px-4 py-2.5 rounded-xl text-xs md:text-sm font-semibold transition shadow-sm flex items-center gap-2">
+                <button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.rejectProject(this.dataset.ticketId)" class="bg-white border border-rose-300 text-rose-600 hover:bg-rose-50 active:scale-[0.98] px-4 py-2.5 rounded-xl text-xs md:text-sm font-semibold transition shadow-sm flex items-center gap-2">
                   <i class="fa-solid fa-circle-xmark text-sm"></i> <span>ไม่อนุมัติ / ส่งกลับแก้ไข</span>
                 </button>
               </div>
@@ -1376,10 +1402,10 @@ const TrackUI = (() => {
               </div>` : ''}
             </div>` : ''}
             ${(!isClosed && allowClose) ? `<div class="mt-4 pt-3 border-t border-emerald-200/70 flex flex-wrap gap-2">
-              <button onclick="TrackUI.closeProject('${job.id}')" class="bg-[#10b981] hover:bg-[#059669] active:scale-[0.98] text-white px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold transition shadow-sm flex items-center gap-2">
+              <button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.closeProject(this.dataset.ticketId)" class="bg-[#10b981] hover:bg-[#059669] active:scale-[0.98] text-white px-5 py-2.5 rounded-xl text-xs md:text-sm font-bold transition shadow-sm flex items-center gap-2">
                 <i class="fa-solid fa-flag-checkered text-sm"></i> <span>ปิดโครงการ (เสร็จสิ้น)</span>
               </button>
-              ${!job.tech ? `<button onclick="TrackUI.assignTech('${job.id}')" class="bg-white border border-[#265D5A] text-[#265D5A] hover:bg-[#F3FCFA] px-4 py-2.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5">
+              ${!job.tech ? `<button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.assignTech(this.dataset.ticketId)" class="bg-white border border-[#265D5A] text-[#265D5A] hover:bg-[#F3FCFA] px-4 py-2.5 rounded-xl text-xs font-bold transition shadow-sm flex items-center gap-1.5">
                 <i class="fa-solid fa-user-plus"></i> <span>มอบหมายช่างรับผิดชอบ</span>
               </button>` : ''}
             </div>` : ''}
@@ -1441,9 +1467,25 @@ const TrackUI = (() => {
     if (window.firestoreDb) {
       try {
         let docSnap = await window.firestoreDb.collection('tickets').doc(id).get();
-        if (!docSnap.exists) {
-          const qSnap = await window.firestoreDb.collection('tickets').where('ticketId', '==', id).limit(1).get();
-          if (!qSnap.empty) docSnap = qSnap.docs[0];
+        if (!docSnap.exists && typeof window.firestoreDb.collection('tickets').where === 'function') {
+          const openRoleKey = normalizeRoleKey(getUserRole());
+          const isOpenStaff = ['admin', 'supervisor', 'staff', 'tech', 'av', 'executive'].includes(openRoleKey);
+          const myOpenEmail = ((typeof currentEmail === 'string' ? currentEmail : '') || (localStorage.getItem('logged_email') || '')).trim().toLowerCase();
+          if (!isOpenStaff) {
+            if (myOpenEmail) {
+              const qSnap = await window.firestoreDb.collection('tickets').where('reporterEmail', '==', myOpenEmail).get();
+              if (qSnap && !qSnap.empty && Array.isArray(qSnap.docs)) {
+                const matched = qSnap.docs.find((d) => {
+                  const data = typeof d.data === 'function' ? d.data() : d;
+                  return d.id === id || (data && (data.ticketId === id || data.id === id));
+                });
+                if (matched) docSnap = matched;
+              }
+            }
+          } else {
+            const qSnap = await window.firestoreDb.collection('tickets').where('ticketId', '==', id).limit(1).get();
+            if (qSnap && !qSnap.empty && Array.isArray(qSnap.docs)) docSnap = qSnap.docs[0];
+          }
         }
         if (docSnap && docSnap.exists) {
           const freshJob = fromFirebase(docSnap.data(), docSnap.id);
@@ -1499,7 +1541,7 @@ const TrackUI = (() => {
     const headerActions = $('track-detail-header-actions');
     if (headerActions) {
       headerActions.innerHTML = `
-        <button type="button" onclick="TrackUI.deleteJob('${job.id}', event)"
+        <button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.deleteJob(this.dataset.ticketId, event)"
           class="px-3.5 py-2 rounded-xl text-rose-600 hover:text-white bg-rose-50 hover:bg-rose-600 border border-rose-200 hover:border-rose-600 transition-all font-medium text-xs sm:text-sm flex items-center gap-1.5 shadow-sm active:scale-95"
           title="${userCanDelete ? 'ลบงานนี้' : 'สิทธิ์ลบงาน (เฉพาะผู้แจ้ง/หัวหน้างาน/แอดมิน)'}">
           <i class="fa-regular fa-trash-can text-sm"></i>
@@ -1512,7 +1554,7 @@ const TrackUI = (() => {
       <section class="rounded-2xl border border-slate-200 bg-white p-5 md:p-6 mb-4 shadow-sm">
         <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="font-mono text-sm font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-lg">#${job.id}</span>
+            <span class="font-mono text-sm font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-lg">#${esc(job.id)}</span>
             <span class="text-xs px-2.5 py-1 rounded-lg ${t.chip}"><i class="fa-solid ${t.icon} mr-1"></i>${t.label}</span>
             ${urgencyBadge(job.urgency, 'text-xs px-2.5 py-1 rounded-lg')}
           </div>
@@ -1581,11 +1623,11 @@ const TrackUI = (() => {
           <span>กลับหน้ารายการ</span>
         </button>
 
-        <button type="button" onclick="TrackUI.deleteJob('${job.id}', event)"
+        <button type="button" data-ticket-id="${esc(job.id)}" onclick="TrackUI.deleteJob(this.dataset.ticketId, event)"
           class="px-4 py-2.5 rounded-xl text-rose-600 hover:text-white bg-rose-50 hover:bg-rose-600 border border-rose-200 hover:border-rose-600 text-xs sm:text-sm font-medium transition flex items-center gap-2 shadow-sm active:scale-95"
           title="${userCanDelete ? 'ลบงานนี้' : 'สิทธิ์ลบงาน (เฉพาะผู้แจ้ง/หัวหน้างาน/แอดมิน)'}">
           <i class="fa-regular fa-trash-can"></i>
-          <span>ลบงาน #${job.id}</span>
+          <span>ลบงาน #${esc(job.id)}</span>
         </button>
       </div>`;
 
@@ -1608,7 +1650,7 @@ const TrackUI = (() => {
 
     const chatTitle = $('track-chat-title');
     if (chatTitle) {
-      chatTitle.innerHTML = `แชทสนทนางาน <span class="text-[#265D5A]">#${id}</span>`;
+      chatTitle.innerHTML = `แชทสนทนางาน <span class="text-[#265D5A]">#${esc(id)}</span>`;
     }
     const chatSub = $('track-chat-subtitle');
     if (chatSub) {
@@ -1627,7 +1669,7 @@ const TrackUI = (() => {
         chatBox.innerHTML = `
           <div class="flex flex-col items-center justify-center h-full text-slate-400 text-xs py-10">
             <i class="fa-solid fa-circle-notch fa-spin text-2xl text-[#265D5A] mb-2"></i>
-            <span>กำลังโหลดแชทของงาน #${id}...</span>
+            <span>กำลังโหลดแชทของงาน #${esc(id)}...</span>
           </div>
         `;
       }
@@ -1641,10 +1683,38 @@ const TrackUI = (() => {
         }
       }, 1200);
 
-      if (typeof FirebaseChat !== 'undefined' && FirebaseChat.listen) {
-        currentChatUnsubscribe = FirebaseChat.listen(chatRoomId, renderChatMessages);
+      // ซิงก์เอกสาร metadata ของห้องแชท (chats/{roomId}) เพื่อให้ firestore.rules ตรวจสอบเจ้าของห้องได้แม่นยำ
+      const expectedChatRoomId = chatRoomId;
+      if (typeof window !== 'undefined') window.__v6PendingChatRoomId = expectedChatRoomId;
+      const startChatListener = () => {
+        if (typeof window !== 'undefined' && window.__v6PendingChatRoomId !== expectedChatRoomId) return;
+        if (typeof FirebaseChat !== 'undefined' && FirebaseChat.listen) {
+          if (typeof currentChatUnsubscribe === 'function') {
+            try { currentChatUnsubscribe(); } catch (_) {}
+          }
+          currentChatUnsubscribe = FirebaseChat.listen(chatRoomId, renderChatMessages);
+        } else {
+          renderChatMessages([]);
+        }
+      };
+
+      const chatOwnerEmail = ((job && job.reporterEmail) || (localStorage.getItem('logged_email') || '')).trim().toLowerCase();
+      if (window.firestoreDb && chatRoomId && chatOwnerEmail && typeof window.firestoreDb.collection === 'function') {
+        (async () => {
+          try {
+            const roomRef = window.firestoreDb.collection('chats').doc(chatRoomId);
+            const roomSnap = await roomRef.get().catch(() => null);
+            if (!roomSnap || !roomSnap.exists) {
+              await roomRef.set({
+                ticketId: docIdOf(job, id),
+                reporterEmail: chatOwnerEmail
+              });
+            }
+          } catch (_) {}
+          startChatListener();
+        })();
       } else {
-        renderChatMessages([]);
+        startChatListener();
       }
     }
 
@@ -2964,8 +3034,8 @@ const TrackUI = (() => {
       const roleColor = (msg.role === 'admin' || msg.role === 'tech') ? 'text-[#265D5A]' : (msg.role === 'executive' ? 'text-violet-700 font-bold' : 'text-slate-500');
 
       let attachmentHtml = '';
-      if (msg.attachmentUrl) {
-        attachmentHtml = `<div class="mt-2"><img src="${driveThumb(msg.attachmentUrl)}" onclick="showImageModal('${esc(msg.attachmentUrl)}')" class="rounded-lg max-w-full h-auto max-h-40 object-cover cursor-pointer hover:opacity-90 border"></div>`;
+      if (msg.attachmentUrl && isUrl(msg.attachmentUrl)) {
+        attachmentHtml = `<div class="mt-2"><img src="${driveThumb(msg.attachmentUrl)}" data-url="${esc(msg.attachmentUrl)}" onclick="showImageModal(this.dataset.url)" class="rounded-lg max-w-full h-auto max-h-40 object-cover cursor-pointer hover:opacity-90 border"></div>`;
       }
 
       if (isMe) {

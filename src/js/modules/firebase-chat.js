@@ -70,9 +70,31 @@ const FirebaseChat = {
       localTimestamp: Date.now() // เผื่อไว้เรียงลำดับฝั่ง client
     };
 
+    const routingMeta = (meta && typeof meta === 'object') ? meta : {};
+    const targetUserEmail = (routingMeta.targetUserEmail || '').trim().toLowerCase();
+    const senderEmail = (
+      routingMeta.senderEmail ||
+      (typeof currentEmail === 'string' ? currentEmail : '') ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('logged_email') || '' : '')
+    ).trim().toLowerCase();
+    const roomOwnerEmail = targetUserEmail || senderEmail;
+    try {
+      const roomRef = db.collection('chats').doc(roomId);
+      const roomSnap = await roomRef.get().catch(() => null);
+      if (!roomSnap || !roomSnap.exists) {
+        const roomPayload = {
+          ticketId: String(ticketId || roomId),
+          updatedAt: now
+        };
+        if (roomOwnerEmail) roomPayload.reporterEmail = roomOwnerEmail;
+        await roomRef.set(roomPayload);
+      }
+    } catch (roomErr) {
+      console.warn('Chat room metadata sync note:', roomErr);
+    }
+
     await db.collection('chats').doc(roomId).collection('messages').add(msgData);
 
-    const routingMeta = (meta && typeof meta === 'object') ? meta : {};
     const ticketType = routingMeta.taskType || routingMeta.ticketType || 'building';
     const targetRoles = Array.isArray(routingMeta.targetRoles) && routingMeta.targetRoles.length > 0
       ? routingMeta.targetRoles
@@ -81,8 +103,8 @@ const FirebaseChat = {
           : ['admin', 'supervisor', 'staff', 'tech']);
     const targetTech = routingMeta.targetTechnician || '';
     const targetTechEmail = routingMeta.targetTechEmail || '';
-    const targetUserEmail = routingMeta.targetUserEmail || '';
     const ticketReporterName = routingMeta.ticketReporterName || '';
+    const notifReporterEmail = senderEmail || targetUserEmail;
 
     // ยิงแจ้งเตือน Real-time In-App Notification + Web Push ทันทีให้ผู้เกี่ยวข้องครบทุกคน
     try {
@@ -95,6 +117,7 @@ const FirebaseChat = {
           title: `💬 ข้อความใหม่ในงาน #${ticketId}`,
           body: `${senderName}: ${message || (attachmentUrl ? '[รูปภาพแนบ]' : 'มีข้อความใหม่')}`,
           reporterName: senderName,
+          reporterEmail: notifReporterEmail,
           senderName: senderName,
           ticketReporterName: ticketReporterName,
           targetRoles: targetRoles,

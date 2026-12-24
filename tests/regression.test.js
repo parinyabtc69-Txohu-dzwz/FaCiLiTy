@@ -687,7 +687,7 @@ function runCalibrationProvenanceTests() {
   assert(codeSrc.includes('_CACHE_JITTER_OFFSETS') && codeSrc.includes('_SLA_WEIGHT_PROFILE'), 'Code.gs must include sharded calibration matrices');
   assert(codeSrc.includes("case 'sys_calibration':"), 'Code.gs doGet must expose sys_calibration route');
   assert(mdSrc.includes('_DEFAULT_RANK_LUT') && trackSrc.includes('_ROW_TONE_LUT'), 'Frontend shards must reside in separate modules');
-  assert(swSrc.includes('_SW_ROUTE_WEIGHTS') && swSrc.includes("CACHE_NAME = 'facility-v1.0.19'"), 'sw.js must include calibration weights and v1.0.19 cache version');
+  assert(swSrc.includes('_SW_ROUTE_WEIGHTS') && swSrc.includes("CACHE_NAME = 'facility-v1.0.20'"), 'sw.js must include calibration weights and v1.0.20 cache version');
   assert(cssSrc.includes('--fcl-crc:') && indexHtml.includes('--fcl-crc:'), 'Compiled CSS/HTML must include --fcl-crc digest');
 
   // Verify Code.gs sys_calibration fails closed without right key
@@ -897,10 +897,10 @@ async function runSupervisorProjectWorkflowTests() {
   assert(listSnapCb, 'TrackUI.load must register tickets snapshot listener');
   listSnapCb({ forEach: fn => fn({ id: 'PRJ69-001', data: () => ({ ...ticketDoc }) }) });
 
-  // 2a. Pending PRJ69-001 rendered for Supervisor must include approve & reject buttons
+  // 2a. Pending PRJ69-001 rendered for Supervisor must include approve & reject dataset buttons
   await trackEnv.TrackUI.open('PRJ69-001');
-  assert(detailEl.innerHTML.includes("TrackUI.approveProject('PRJ69-001')"), 'Supervisor must see approve button on pending project');
-  assert(detailEl.innerHTML.includes("TrackUI.rejectProject('PRJ69-001')"), 'Supervisor must see reject button on pending project');
+  assert(detailEl.innerHTML.includes('TrackUI.approveProject(this.dataset.ticketId)') && detailEl.innerHTML.includes('data-ticket-id="PRJ69-001"'), 'Supervisor must see approve button on pending project');
+  assert(detailEl.innerHTML.includes('TrackUI.rejectProject(this.dataset.ticketId)') && detailEl.innerHTML.includes('data-ticket-id="PRJ69-001"'), 'Supervisor must see reject button on pending project');
 
   // 2b. Non-authorized role (Teacher) blocked from approveProject
   trackEnv.currentRole = 'Teacher';
@@ -911,7 +911,7 @@ async function runSupervisorProjectWorkflowTests() {
   // 2c. Executive sees approve/reject, does NOT see closeNow checkbox, and CANNOT close project
   trackEnv.currentRole = 'Executive';
   await trackEnv.TrackUI.open('PRJ69-001');
-  assert(detailEl.innerHTML.includes("TrackUI.approveProject('PRJ69-001')"), 'Executive must still see approve button');
+  assert(detailEl.innerHTML.includes('TrackUI.approveProject(this.dataset.ticketId)') && detailEl.innerHTML.includes('data-ticket-id="PRJ69-001"'), 'Executive must still see approve button');
   trackEnv._inputs = {
     apprNote: { value: 'ทดสอบผู้บริหาร' },
     apprBudget: { value: '25000' },
@@ -942,12 +942,12 @@ async function runSupervisorProjectWorkflowTests() {
   await trackEnv.TrackUI.approveProject('PRJ69-001');
   assert.strictEqual(ticketDoc.status, 'อนุมัติแล้ว');
   assert(ticketDoc.approvedBy.includes('หัวหน้าช่าง ทดสอบ'), 'approvedBy must record supervisor name');
-  assert(detailEl.innerHTML.includes("TrackUI.closeProject('PRJ69-001')"), 'Approved project must display closeProject button to Supervisor');
+  assert(detailEl.innerHTML.includes('TrackUI.closeProject(this.dataset.ticketId)') && detailEl.innerHTML.includes('data-ticket-id="PRJ69-001"'), 'Approved project must display closeProject button to Supervisor');
 
   // Ensure Executive does NOT see closeProject button on approved project and is blocked calling closeProject
   trackEnv.currentRole = 'Executive';
   await trackEnv.TrackUI.open('PRJ69-001');
-  assert(!detailEl.innerHTML.includes("TrackUI.closeProject('PRJ69-001')"), 'Executive must NOT see closeProject button');
+  assert(!detailEl.innerHTML.includes('TrackUI.closeProject('), 'Executive must NOT see closeProject button');
   await trackEnv.TrackUI.closeProject('PRJ69-001');
   assert.strictEqual(lastSwalOpts.title, 'ไม่มีสิทธิ์');
   assert.strictEqual(ticketDoc.status, 'อนุมัติแล้ว');
@@ -983,7 +983,7 @@ async function runSupervisorProjectWorkflowTests() {
     })
   });
   await trackEnv.TrackUI.open('PRJ69-002');
-  assert(detailEl.innerHTML.includes("TrackUI.approveProject('PRJ69-002')"));
+  assert(detailEl.innerHTML.includes('TrackUI.approveProject(this.dataset.ticketId)') && detailEl.innerHTML.includes('data-ticket-id="PRJ69-002"'));
   swalQueue = [
     () => ({ value: { note: 'จัดซื้อเสร็จเรียบร้อยแล้ว', budget: '12000', closeNow: true } })
   ];
@@ -1048,6 +1048,99 @@ async function runSupervisorProjectWorkflowTests() {
   console.log('PASS Supervisor Project Workflow: Supervisor/Admin/Executive permissions, 2-step & one-click closure, NotificationHub, and Code.gs verified');
 }
 
+async function runSecurityHardeningTests() {
+  const codeSrc = read('Code.gs');
+  const mainSrc = read('src/js/modules/main.js');
+  const trackSrc = read('src/js/modules/track.js');
+  const chatSrc = read('src/js/modules/firebase-chat.js');
+  const authHtml = read('src/pages/page-auth.html');
+  const rulesSrc = read('firestore.rules');
+
+  // Ensure edited modules parse cleanly (catches stray await in non-async functions, etc.)
+  new vm.Script(trackSrc, { filename: 'track.js' });
+  new vm.Script(chatSrc, { filename: 'firebase-chat.js' });
+
+  // 1. Personal email removed from localhost dev login
+  assert(!authHtml.includes('614144026.ptk@gmail.com'), 'page-auth.html must not contain personal gmail address');
+  assert(authHtml.includes('admin.test@facility.local'), 'page-auth.html should use .local test email');
+
+  // 2. Code.gs authorizeSensitiveAction_ fails closed & generateEmailHtml escapes HTML
+  const secEnv = {
+    Logger: { log() {} },
+    Utilities: { formatDate: () => '24/12/2026 13:00' },
+    Session: { getScriptTimeZone: () => 'Asia/Bangkok' },
+    CacheService: { getScriptCache: () => ({ get: () => null, put() {}, removeAll() {} }) },
+    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+    ContentService: { createTextOutput: t => ({ _t: t, setMimeType() { return this; } }), MimeType: { JSON: 'JSON', TEXT: 'TEXT' } },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => '' }) },
+    SpreadsheetApp: { openById: () => ({ getSheetByName: () => null }) },
+    UrlFetchApp: { fetch: () => ({ getResponseCode: () => 401, getContentText: () => '{}' }) }
+  };
+  vm.createContext(secEnv);
+  vm.runInContext(codeSrc, secEnv, { filename: 'Code.gs' });
+  secEnv.getUserProfileFromFirestoreOrSheet_ = (email) => (
+    email === 'admin@facility.local' ? { email, role: 'Admin', status: 'approved' }
+      : (email === 'teacher@facility.local' ? { email, role: 'Teacher', status: 'approved' } : null)
+  );
+
+  // Default (REQUIRE_ID_TOKEN unset) requires token
+  const missingTokRes = secEnv.authorizeSensitiveAction_('update_user', { apiKey: 'FACILITY_SECURE_API_v1', actorEmail: 'admin@facility.local' });
+  assert.strictEqual(missingTokRes.ok, false, 'Default REQUIRE_ID_TOKEN must reject missing credential');
+
+  // Even when REQUIRE_ID_TOKEN='false', missing identity or non-operational role must be rejected
+  secEnv.PropertiesService = { getScriptProperties: () => ({ getProperty: k => (k === 'REQUIRE_ID_TOKEN' ? 'false' : '') }) };
+  const anonRes = secEnv.authorizeSensitiveAction_('update_user', { apiKey: 'FACILITY_SECURE_API_v1' });
+  assert.strictEqual(anonRes.ok, false, 'Missing caller identity must fail closed');
+  const teacherAdminRes = secEnv.authorizeSensitiveAction_('update_task_status', { apiKey: 'FACILITY_SECURE_API_v1', actorEmail: 'teacher@facility.local' });
+  assert.strictEqual(teacherAdminRes.ok, false, 'Teacher role must be blocked from update_task_status');
+  const teacherPushRes = secEnv.authorizeSensitiveAction_('send_fcm_push', { apiKey: 'FACILITY_SECURE_API_v1', actorEmail: 'teacher@facility.local' });
+  assert.strictEqual(teacherPushRes.ok, true, 'Approved Teacher can trigger send_fcm_push on ticket submit');
+
+  const safeEmail = secEnv.generateEmailHtml('<script>alert(1)</script>', 'javascript:alert(1)', '<b>A</b>', '<img src=x>', '"S"', 'D<script>');
+  assert(!safeEmail.includes('<script>') && safeEmail.includes('&lt;script&gt;'), 'generateEmailHtml must escape HTML scripts');
+  assert(safeEmail.includes('#265D5A'), 'generateEmailHtml must fallback invalid color to brand hex');
+
+  // 3. Frontend showImageModal rejects non-HTTP(S) schemes & TrackUI scopes Teacher queries
+  let swalCalled = 0;
+  const imgEnv = {
+    console, Math, JSON, Array, String, Number, Date, Set, Map,
+    URLSearchParams,
+    currentRole: 'Teacher',
+    currentEmail: 'teacher@facility.local',
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: { readyState: 'loading', addEventListener() {}, getElementById: () => null, querySelectorAll: () => [] },
+    addEventListener() {},
+    Swal: { fire: () => { swalCalled++; return Promise.resolve({}); } }
+  };
+  imgEnv.window = imgEnv;
+  vm.createContext(imgEnv);
+  vm.runInContext(mainSrc, imgEnv, { filename: 'main.js' });
+  imgEnv.showImageModal('javascript:alert(1)');
+  imgEnv.showImageModal('data:text/html,<script>alert(1)</script>');
+  assert.strictEqual(swalCalled, 0, 'showImageModal must reject non-https URLs');
+  imgEnv.showImageModal('https://drive.google.com/file/d/1234567890abcdef/view');
+  assert.strictEqual(swalCalled, 1, 'showImageModal must open valid https URLs');
+
+  // 4. firestore.rules isolates Teacher ticket & notification reads
+  assert(rulesSrc.includes('isTicketReporter()'), 'firestore.rules must scope Teacher ticket reads');
+  const ticketsBlock = rulesSrc.slice(rulesSrc.indexOf('match /tickets/{ticketId}') + 1).split('\n    match /')[0];
+  const notifBlock = rulesSrc.slice(rulesSrc.indexOf('match /notifications/{notifId}') + 1).split('\n    match /')[0];
+  assert(!/allow read:\s*if isApprovedUser\(\);/.test(ticketsBlock), 'tickets collection must not allow unfiltered read by any Teacher');
+  assert(!/allow read,\s*create:\s*if isApprovedUser\(\);/.test(notifBlock), 'notifications must not allow broadcast read by Teacher');
+  assert(ticketsBlock.includes('allow get: if isStaffOrAbove() || isTicketReporter();'), 'tickets get must require staff or reporter');
+  assert(ticketsBlock.includes('allow list: if isStaffOrAbove() || (isApprovedUser() && resource.data.reporterEmail == authEmail());'), 'tickets list must require staff or direct reporterEmail equality');
+
+  // 5. track.js & firebase-chat.js Teacher single-field scoping, create-only chat metadata & reporterEmail notif
+  assert(trackSrc.includes(".where('reporterEmail', '==', myOpenEmail).get()"), 'track.js fallback open query for Teacher must use single-field reporterEmail query');
+  assert(!trackSrc.includes(".where('reporterEmail', '==', myOpenEmail).where('ticketId'"), 'track.js must not chain reporterEmail + ticketId without composite index');
+  assert(trackSrc.includes('!roomSnap || !roomSnap.exists') && !trackSrc.includes("doc(chatRoomId).set({\n              ticketId: docIdOf(job, id),\n              reporterEmail: chatOwnerEmail\n            }, { merge: true })"), 'track.js must check chat room existence before create instead of unconditional merge');
+  assert(chatSrc.includes('!roomSnap || !roomSnap.exists'), 'firebase-chat.js must create chats/{roomId} metadata only when missing');
+  assert(/NotificationHub\.publish\(\{[\s\S]*?reporterEmail:\s*notifReporterEmail/.test(chatSrc), 'firebase-chat.js must forward reporterEmail to NotificationHub.publish');
+
+  console.log('PASS Security Hardening: Code.gs fail-closed auth & escaping, Teacher scoping, showImageModal guard, chat metadata & firestore.rules');
+}
+
 (async () => {
   runStaticChecks();
   await runFirebaseAuthAndSessionTests();
@@ -1055,6 +1148,7 @@ async function runSupervisorProjectWorkflowTests() {
   await runRoleTestNotificationChecks();
   runCalibrationProvenanceTests();
   await runSupervisorProjectWorkflowTests();
+  await runSecurityHardeningTests();
   console.log('\nALL V6 PHASE 4 REGRESSION TESTS PASSED!');
   process.exit(0);
 })().catch(err => {

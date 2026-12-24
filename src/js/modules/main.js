@@ -111,15 +111,39 @@ async function getTicketsDocsCachedOrFetch(limitCount = 150) {
     }
   }
   if (!window.firestoreDb) return [];
+  const roleStr = String(currentRole || localStorage.getItem('logged_role') || 'Teacher').trim().toLowerCase();
+  const isStaffUser = ['admin', 'supervisor', 'staff', 'tech', 'av', 'executive', 'หัวหน้าช่าง', 'ผู้บริหาร', 'ผู้ดูแลระบบ', 'ช่าง'].some(r => roleStr.includes(r));
+  const myEmail = (currentEmail || localStorage.getItem('logged_email') || '').trim().toLowerCase();
   const ticketsRef = window.firestoreDb.collection('tickets');
-  const q = (typeof ticketsRef.orderBy === 'function' && typeof ticketsRef.limit === 'function')
-    ? ticketsRef.orderBy('createdAt', 'desc').limit(limitCount)
-    : (typeof ticketsRef.orderBy === 'function' ? ticketsRef.orderBy('createdAt', 'desc') : ticketsRef);
+
+  let q;
+  if (!isStaffUser) {
+    if (!myEmail) return [];
+    q = (typeof ticketsRef.where === 'function')
+      ? (typeof ticketsRef.limit === 'function' ? ticketsRef.where('reporterEmail', '==', myEmail).limit(limitCount) : ticketsRef.where('reporterEmail', '==', myEmail))
+      : ticketsRef;
+  } else {
+    q = (typeof ticketsRef.orderBy === 'function' && typeof ticketsRef.limit === 'function')
+      ? ticketsRef.orderBy('createdAt', 'desc').limit(limitCount)
+      : (typeof ticketsRef.orderBy === 'function' ? ticketsRef.orderBy('createdAt', 'desc') : ticketsRef);
+  }
+
   const fetchPromise = q.get();
   const snap = await (typeof window.withTimeout === 'function' ? window.withTimeout(fetchPromise, 3500) : fetchPromise);
   const docs = [];
   if (snap && typeof snap.forEach === 'function') {
     snap.forEach(doc => docs.push({ id: doc.id, data: doc.data() || {} }));
+  }
+  if (!isStaffUser) {
+    const toMs = (v) => {
+      if (!v) return 0;
+      if (typeof v.toMillis === 'function') return v.toMillis();
+      if (typeof v.toDate === 'function') return v.toDate().getTime();
+      if (v.seconds) return v.seconds * 1000;
+      const d = new Date(v);
+      return isNaN(d.getTime()) ? 0 : d.getTime();
+    };
+    docs.sort((a, b) => toMs(b.data && b.data.createdAt) - toMs(a.data && a.data.createdAt));
   }
   return docs;
 }
@@ -2226,7 +2250,7 @@ async function openBugReportModal(page) {
       const bugDoc = {
         bugId,
         reporter: v.reporter,
-        reporterEmail: currentEmail || localStorage.getItem('logged_email') || '',
+        reporterEmail: (currentEmail || localStorage.getItem('logged_email') || '').trim().toLowerCase(),
         page: v.page,
         issue: v.issue,
         status: 'รอดำเนินการ',
@@ -2651,7 +2675,7 @@ async function backgroundSubmitAndSync(payload, typeForFirebase, subject, detail
     if (!isNaN(dObj.getTime())) parsedIncidentDate = dObj;
   }
 
-  const reporterEmailVal = currentEmail || localStorage.getItem('logged_email') || '';
+  const reporterEmailVal = (currentEmail || localStorage.getItem('logged_email') || '').trim().toLowerCase();
   const docData = {
     ticketId,
     chatId: `${ticketId}_${Date.now()}`,
@@ -3459,15 +3483,16 @@ function toggleMobileSidebar() {
 }
 
 window.showImageModal = function (url) {
-  if (!url || url === '-') return;
+  const cleanUrl = String(url || '').trim();
+  if (!cleanUrl || cleanUrl === '-' || !/^https?:\/\//i.test(cleanUrl)) return;
   let fileId = '';
-  const m1 = url.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  const m1 = cleanUrl.match(/\/d\/([a-zA-Z0-9_-]+)/);
   if (m1) fileId = m1[1];
   else {
-    const m2 = url.match(/id=([a-zA-Z0-9_-]+)/);
+    const m2 = cleanUrl.match(/id=([a-zA-Z0-9_-]+)/);
     if (m2) fileId = m2[1];
   }
-  const imgSrc = fileId ? `https://drive.google.com/thumbnail?id=${fileId}&sz=w1000` : url;
+  const imgSrc = fileId ? `https://drive.google.com/thumbnail?id=${fileId}&sz=w1000` : cleanUrl;
 
   Swal.fire({
     imageUrl: imgSrc,

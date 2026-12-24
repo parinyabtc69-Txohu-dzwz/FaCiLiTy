@@ -2,11 +2,112 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // ===============================================================
+    // Assumed Data Model (FaCiLiTy V6)
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: normalized lowercase email ({email})
+    // Fields:
+    //   - email: string (<= 254, matches authEmail on self-create; immutable on self-update)
+    //   - name: string (<= 150, optional)
+    //   - role: string (required on create; enum: Admin, Supervisor, Staff, Tech, AV, Executive, Teacher; immutable for non-admins)
+    //   - status: string (required on self-create; enum: approved, success, pending, banned; immutable for non-admins)
+    //   - picture: string (<= 2000, optional URL or empty)
+    //   - phone: string (<= 50, optional)
+    //   - department: string (<= 200, optional)
+    //   - createdAt: timestamp (optional, immutable on update)
+    //   - lastLogin: timestamp (optional)
+    //   - updatedAt: timestamp (optional)
+    //
+    // Collection: tickets
+    // Document ID: ticketId (e.g., BLD69-001, IT69-001, AV69-001, PRJ69-001)
+    // Fields:
+    //   - ticketId: string (required on Teacher create, <= 100)
+    //   - chatId: string (<= 150, optional on legacy docs; immutable once set for non-staff)
+    //   - type: string (required on Teacher create: building | it | av | project, <= 50)
+    //   - subject: string (required on Teacher create, <= 500)
+    //   - detail: string (<= 10000, optional)
+    //   - reporterName / reporter: string (<= 200, optional)
+    //   - reporterEmail: string (required on Teacher create, <= 254, immutable for non-staff)
+    //   - dept / contact / category: string (<= 300, optional)
+    //   - location: string (<= 500, optional)
+    //   - urgency / status: string (<= 150; status required on Teacher create)
+    //   - incidentDate: timestamp | string | null (optional)
+    //   - createdAt: timestamp | string | null (optional, immutable on update)
+    //   - updatedAt / assignedAt / approvedAt / closedAt / lastPingedAt / ratedAt: timestamp | string | null (optional)
+    //   - fileUrl / imageUrl / image / file / proofUrl / proof / receiptUrl / document: string URL/''/'-' (<= 2000, optional)
+    //   - driveFileId / proofDriveFileId / receiptDriveFileId: string (<= 250, optional)
+    //   - techName / tech / technician / techPhone / techRole / approvedBy / rejectedBy / closedBy: string (<= 250, optional)
+    //   - techEmail / ratedBy / email: string (<= 254, optional)
+    //   - techSkills / snoozeNote: string (<= 1000, optional)
+    //   - approvalNote / ratingComment: string (<= 5000, optional)
+    //   - cost / allocatedBudget / budget / estimatedBudget: string (<= 100) | number | null (optional)
+    //   - rating: number (0..5, optional)
+    //   - isArchived / archived / isMigrated: bool (optional)
+    //   - originalIndex: number (optional)
+    //
+    // Collection: chats
+    // Document ID: roomId (ticket.chatId or legacy ticketId)
+    // Fields:
+    //   - ticketId: string (required, 1..150)
+    //   - reporterEmail: string (<= 254, required on Teacher create and must match authEmail)
+    //   - createdAt / updatedAt: timestamp (optional)
+    //
+    // Subcollection: chats/{roomId}/messages
+    // Document ID: auto-generated msgId
+    // Fields:
+    //   - senderName: string (required, 1..150)
+    //   - role: string (required; non-staff restricted to user/teacher/Teacher)
+    //   - message: string (required, <= 5000)
+    //   - attachmentUrl: string (<= 2000, optional URL or '')
+    //   - attachmentDriveFileId: string (<= 250, optional)
+    //   - timestamp: timestamp (optional)
+    //   - localTimestamp: number (optional)
+    //
+    // Collection: system_counters
+    // Document ID: counterId (e.g., 'tickets')
+    // Fields: dynamic yearly/legacy counter keys (total keys <= 60)
+    //
+    // Collection: master_data
+    // Document ID: locations | departments | projects | mechanics | settings
+    // Fields:
+    //   - items: list (<= 1000) for list docs
+    //   - overdueDays: number (0..365) for settings doc
+    //
+    // Collection: documents
+    // Document ID: docId
+    // Fields: docId, category, uploadDate, createdAtMs, createdAt, docName (required, 1..300),
+    //         uploader, uploaderEmail, fileUrl, driveFileId, ext, description
+    //
+    // Collection: bug_reports
+    // Document ID: bugId
+    // Fields: bugId, reporter (required, 1..200), reporterEmail, page (required, 1..200),
+    //         issue (required, 1..5000), status, createdAtMs, createdAt, updatedAt, timeStr, rowIndex
+    //
+    // Collection: notifications
+    // Document ID: notifId
+    // Fields: id, senderSessionId, clientTimestamp, createdAtMs, createdAt, ticketId,
+    //         taskType, ticketType, category, title (required, 1..500), body, subject,
+    //         reporterName, senderName, ticketReporterName, reporterEmail, targetRoles (list <= 20),
+    //         targetRoleLabel, targetTechnician, targetTechEmail, technicianEmail, targetEmail,
+    //         targetUserEmail, priority, location, isTest, notifKind, readBy (list <= 500)
+    //
+    // Collection: fcm_tokens
+    // Document ID: safeTokenId
+    // Fields: token (required, 11..512), userName, userEmail (required, matching authEmail),
+    //         role (required, matching server userRole()), platform, isStandalone, userAgent,
+    //         updatedAt, updatedAtMs
+    //
+    // ===============================================================
+
     // ============================================================
     // FaCiLiTy V6 Firestore Security Rules
     // Enforce authentication via Firebase Auth (Google Sign-In)
     // and server-side RBAC backed by users/{email}.
     // ============================================================
+
+    // ── Helper Functions ─────────────────────────────────────────
 
     function isSignedIn() {
       return request.auth != null
@@ -15,8 +116,27 @@ service cloud.firestore {
         && request.auth.token.email_verified == true;
     }
 
+    function isAuthenticated() {
+      return isSignedIn();
+    }
+
     function authEmail() {
       return request.auth.token.email.lower();
+    }
+
+    function isOwner(userId) {
+      return isSignedIn()
+        && (request.auth.uid == userId || authEmail() == userId.lower());
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data)
+        || request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data)
+        || (('uid' in resource.data) && request.resource.data.uid == resource.data.uid);
     }
 
     function userDocPath() {
@@ -68,86 +188,572 @@ service cloud.firestore {
         && resource.data.reporterEmail.lower() == authEmail();
     }
 
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].size() >= minLen
+        && request.resource.data[field].size() <= maxLen;
+    }
+
+    function isValidUrl(url) {
+      return url is string
+        && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalTimestampOrString(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] is timestamp
+        || (data[field] is string && data[field].size() <= 100);
+    }
+
+    function isOptionalUrlOrDash(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || (
+          data[field] is string
+          && data[field].size() <= 2000
+          && (data[field] == '' || data[field] == '-' || isValidUrl(data[field]))
+        );
+    }
+
+    function isOptionalNumber(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] is int
+        || data[field] is float;
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] is bool;
+    }
+
+    function isOptionalCostValue(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && data[field].size() <= 100)
+        || data[field] is int
+        || data[field] is float;
+    }
+
+    function chatRoomTicketOwnedByCaller(roomId, ticketId) {
+      let ticketPath = /databases/$(database)/documents/tickets/$(ticketId);
+      return exists(ticketPath)
+        && ('reporterEmail' in get(ticketPath).data)
+        && get(ticketPath).data.reporterEmail is string
+        && get(ticketPath).data.reporterEmail.lower() == authEmail()
+        && (
+          (('chatId' in get(ticketPath).data) && get(ticketPath).data.chatId == roomId)
+          || ticketId == roomId
+        );
+    }
+
+    function isChatRoomOwner(roomId) {
+      let chatPath = /databases/$(database)/documents/chats/$(roomId);
+      let legacyTicketPath = /databases/$(database)/documents/tickets/$(roomId);
+      return isApprovedUser() && (
+        (
+          exists(chatPath)
+          && ('reporterEmail' in get(chatPath).data)
+          && get(chatPath).data.reporterEmail is string
+          && get(chatPath).data.reporterEmail.lower() == authEmail()
+        )
+        || (
+          exists(legacyTicketPath)
+          && ('reporterEmail' in get(legacyTicketPath).data)
+          && get(legacyTicketPath).data.reporterEmail is string
+          && get(legacyTicketPath).data.reporterEmail.lower() == authEmail()
+        )
+      );
+    }
+
+    // ── Domain Validators (used in both create and update) ───────
+
+    function isValidUser(data) {
+      return data.keys().hasOnly([
+          'email', 'name', 'role', 'status', 'picture',
+          'phone', 'department', 'createdAt', 'lastLogin', 'updatedAt'
+        ])
+        && (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254 && (data.email == '' || isValidEmail(data.email))))
+        && isOptionalString(data, 'name', 150)
+        && ('role' in data) && data.role is string
+        && data.role in ['Admin', 'Supervisor', 'Staff', 'Tech', 'AV', 'Executive', 'Teacher']
+        && (!('status' in data) || data.status == null || (data.status is string && data.status in ['approved', 'success', 'pending', 'banned']))
+        && (!('picture' in data) || data.picture == null || (data.picture is string && data.picture.size() <= 2000 && (data.picture == '' || isValidUrl(data.picture))))
+        && isOptionalString(data, 'phone', 50)
+        && isOptionalString(data, 'department', 200)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('lastLogin' in data) || data.lastLogin is timestamp)
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidTicket(data) {
+      return data.keys().hasOnly([
+          'ticketId', 'chatId', 'type', 'subject', 'title', 'detail',
+          'reporterName', 'reporter', 'reporterEmail', 'email', 'dept', 'location',
+          'contact', 'incidentDate', 'urgency', 'status', 'createdAt', 'updatedAt',
+          'fileUrl', 'imageUrl', 'image', 'file', 'driveFileId', 'document',
+          'techName', 'tech', 'technician', 'techEmail', 'techPhone', 'techSkills', 'techRole',
+          'assignedAt', 'fixDetail', 'proofUrl', 'proof', 'proofDriveFileId',
+          'receiptUrl', 'receiptDriveFileId', 'cost',
+          'isArchived', 'archived', 'rating', 'ratingComment', 'ratedBy', 'ratedAt',
+          'snoozeNote', 'lastPingedAt', 'approvedBy', 'approvedAt', 'approvalNote',
+          'allocatedBudget', 'budget', 'estimatedBudget', 'rejectedBy', 'closedBy', 'closedAt',
+          'originalIndex', 'isMigrated', 'category', 'proposer', 'borrower'
+        ])
+        && isOptionalString(data, 'ticketId', 100)
+        && (!('ticketId' in data) || data.ticketId == null || !data.ticketId.matches('.*[/].*'))
+        && isOptionalString(data, 'chatId', 150)
+        && (!('chatId' in data) || data.chatId == null || !data.chatId.matches('.*[/].*'))
+        && isOptionalString(data, 'type', 50)
+        && isOptionalString(data, 'subject', 500)
+        && isOptionalString(data, 'title', 500)
+        && isOptionalString(data, 'detail', 10000)
+        && isOptionalString(data, 'fixDetail', 10000)
+        && isOptionalString(data, 'reporterName', 200)
+        && isOptionalString(data, 'reporter', 200)
+        && isOptionalString(data, 'proposer', 200)
+        && isOptionalString(data, 'borrower', 200)
+        && isOptionalString(data, 'reporterEmail', 254)
+        && isOptionalString(data, 'email', 254)
+        && isOptionalString(data, 'techEmail', 254)
+        && isOptionalString(data, 'ratedBy', 254)
+        && isOptionalString(data, 'dept', 300)
+        && isOptionalString(data, 'contact', 300)
+        && isOptionalString(data, 'category', 300)
+        && isOptionalString(data, 'location', 500)
+        && isOptionalString(data, 'urgency', 150)
+        && isOptionalString(data, 'status', 150)
+        && isOptionalUrlOrDash(data, 'fileUrl')
+        && isOptionalUrlOrDash(data, 'imageUrl')
+        && isOptionalUrlOrDash(data, 'image')
+        && isOptionalUrlOrDash(data, 'file')
+        && isOptionalUrlOrDash(data, 'proofUrl')
+        && isOptionalUrlOrDash(data, 'proof')
+        && isOptionalUrlOrDash(data, 'receiptUrl')
+        && isOptionalUrlOrDash(data, 'document')
+        && isOptionalString(data, 'driveFileId', 250)
+        && isOptionalString(data, 'proofDriveFileId', 250)
+        && isOptionalString(data, 'receiptDriveFileId', 250)
+        && isOptionalString(data, 'techName', 250)
+        && isOptionalString(data, 'tech', 250)
+        && isOptionalString(data, 'technician', 250)
+        && isOptionalString(data, 'techPhone', 250)
+        && isOptionalString(data, 'techRole', 250)
+        && isOptionalString(data, 'approvedBy', 250)
+        && isOptionalString(data, 'rejectedBy', 250)
+        && isOptionalString(data, 'closedBy', 250)
+        && isOptionalString(data, 'techSkills', 1000)
+        && isOptionalString(data, 'snoozeNote', 1000)
+        && isOptionalString(data, 'approvalNote', 5000)
+        && isOptionalString(data, 'ratingComment', 5000)
+        && isOptionalCostValue(data, 'cost')
+        && isOptionalCostValue(data, 'allocatedBudget')
+        && isOptionalCostValue(data, 'budget')
+        && isOptionalCostValue(data, 'estimatedBudget')
+        && (!('rating' in data) || data.rating == null || ((data.rating is int || data.rating is float) && data.rating >= 0 && data.rating <= 5))
+        && isOptionalBool(data, 'isArchived')
+        && isOptionalBool(data, 'archived')
+        && isOptionalBool(data, 'isMigrated')
+        && isOptionalNumber(data, 'originalIndex')
+        && isOptionalTimestampOrString(data, 'incidentDate')
+        && isOptionalTimestampOrString(data, 'createdAt')
+        && isOptionalTimestampOrString(data, 'updatedAt')
+        && isOptionalTimestampOrString(data, 'assignedAt')
+        && isOptionalTimestampOrString(data, 'approvedAt')
+        && isOptionalTimestampOrString(data, 'closedAt')
+        && isOptionalTimestampOrString(data, 'lastPingedAt')
+        && isOptionalTimestampOrString(data, 'ratedAt');
+    }
+
+    function isValidChatRoom(data) {
+      return data.keys().hasOnly(['ticketId', 'reporterEmail', 'createdAt', 'updatedAt'])
+        && ('ticketId' in data)
+        && data.ticketId is string
+        && data.ticketId.size() > 0
+        && data.ticketId.size() <= 150
+        && !data.ticketId.matches('.*[/].*')
+        && (!('reporterEmail' in data) || data.reporterEmail == null || (data.reporterEmail is string && data.reporterEmail.size() <= 254))
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasOnly([
+          'senderName', 'role', 'message', 'attachmentUrl',
+          'attachmentDriveFileId', 'timestamp', 'localTimestamp'
+        ])
+        && ('senderName' in data)
+        && data.senderName is string
+        && data.senderName.size() > 0
+        && data.senderName.size() <= 150
+        && ('role' in data)
+        && data.role is string
+        && data.role in [
+          'admin', 'supervisor', 'staff', 'tech', 'av', 'executive', 'user', 'teacher',
+          'Admin', 'Supervisor', 'Staff', 'Tech', 'AV', 'Executive', 'Teacher'
+        ]
+        && ('message' in data)
+        && data.message is string
+        && data.message.size() <= 5000
+        && (!('attachmentUrl' in data) || data.attachmentUrl == null || (data.attachmentUrl is string && data.attachmentUrl.size() <= 2000 && (data.attachmentUrl == '' || isValidUrl(data.attachmentUrl))))
+        && isOptionalString(data, 'attachmentDriveFileId', 250)
+        && (!('timestamp' in data) || data.timestamp is timestamp)
+        && isOptionalNumber(data, 'localTimestamp');
+    }
+
+    function isValidSystemCounter(data) {
+      return data.keys().size() <= 60;
+    }
+
+    function isValidMasterData(docId, data) {
+      return (
+        docId == 'settings'
+        && data.keys().hasOnly(['overdueDays'])
+        && (!('overdueDays' in data) || ((data.overdueDays is int || data.overdueDays is float) && data.overdueDays >= 0 && data.overdueDays <= 365))
+      ) || (
+        docId in ['locations', 'departments', 'projects', 'mechanics']
+        && data.keys().hasOnly(['items'])
+        && ('items' in data)
+        && isValidList(data.items, 1000)
+      );
+    }
+
+    function isValidDocument(data) {
+      return data.keys().hasOnly([
+          'docId', 'category', 'uploadDate', 'createdAtMs', 'createdAt',
+          'docName', 'uploader', 'uploaderEmail', 'fileUrl', 'driveFileId',
+          'ext', 'description'
+        ])
+        && ('docName' in data)
+        && data.docName is string
+        && data.docName.size() > 0
+        && data.docName.size() <= 300
+        && isOptionalString(data, 'docId', 150)
+        && isOptionalString(data, 'category', 100)
+        && isOptionalString(data, 'uploadDate', 100)
+        && isOptionalString(data, 'uploader', 200)
+        && isOptionalString(data, 'uploaderEmail', 254)
+        && (!('fileUrl' in data) || data.fileUrl == null || (data.fileUrl is string && data.fileUrl.size() <= 2000 && (data.fileUrl == '' || isValidUrl(data.fileUrl))))
+        && isOptionalString(data, 'driveFileId', 250)
+        && isOptionalString(data, 'ext', 30)
+        && isOptionalString(data, 'description', 2000)
+        && isOptionalNumber(data, 'createdAtMs')
+        && (!('createdAt' in data) || data.createdAt is timestamp);
+    }
+
+    function isValidBugReport(data) {
+      return data.keys().hasOnly([
+          'bugId', 'reporter', 'reporterEmail', 'page', 'issue',
+          'status', 'createdAtMs', 'createdAt', 'updatedAt', 'timeStr', 'rowIndex'
+        ])
+        && ('reporter' in data)
+        && data.reporter is string
+        && data.reporter.size() > 0
+        && data.reporter.size() <= 200
+        && ('page' in data)
+        && data.page is string
+        && data.page.size() > 0
+        && data.page.size() <= 200
+        && ('issue' in data)
+        && data.issue is string
+        && data.issue.size() > 0
+        && data.issue.size() <= 5000
+        && isOptionalString(data, 'bugId', 150)
+        && isOptionalString(data, 'reporterEmail', 254)
+        && (!('status' in data) || (data.status is string && data.status in ['รอดำเนินการ', 'กำลังแก้ไข', 'แก้ไขเรียบร้อย']))
+        && isOptionalNumber(data, 'createdAtMs')
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || data.updatedAt is timestamp)
+        && isOptionalString(data, 'timeStr', 100)
+        && isOptionalNumber(data, 'rowIndex');
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasOnly([
+          'id', 'senderSessionId', 'clientTimestamp', 'createdAtMs', 'createdAt',
+          'ticketId', 'taskType', 'ticketType', 'category', 'title', 'body', 'subject',
+          'reporterName', 'senderName', 'ticketReporterName', 'reporterEmail',
+          'targetRoles', 'targetRoleLabel', 'targetTechnician', 'targetTechEmail',
+          'technicianEmail', 'targetEmail', 'targetUserEmail', 'priority',
+          'location', 'isTest', 'notifKind', 'readBy'
+        ])
+        && ('title' in data)
+        && data.title is string
+        && data.title.size() > 0
+        && data.title.size() <= 500
+        && isOptionalString(data, 'id', 150)
+        && isOptionalString(data, 'senderSessionId', 150)
+        && isOptionalString(data, 'ticketId', 150)
+        && isOptionalString(data, 'taskType', 150)
+        && isOptionalString(data, 'ticketType', 150)
+        && isOptionalString(data, 'category', 150)
+        && isOptionalString(data, 'priority', 150)
+        && isOptionalString(data, 'notifKind', 150)
+        && isOptionalString(data, 'subject', 500)
+        && isOptionalString(data, 'targetRoleLabel', 500)
+        && isOptionalString(data, 'location', 500)
+        && isOptionalString(data, 'body', 2000)
+        && isOptionalString(data, 'reporterName', 200)
+        && isOptionalString(data, 'senderName', 200)
+        && isOptionalString(data, 'ticketReporterName', 200)
+        && isOptionalString(data, 'targetTechnician', 200)
+        && isOptionalString(data, 'reporterEmail', 254)
+        && isOptionalString(data, 'targetTechEmail', 254)
+        && isOptionalString(data, 'technicianEmail', 254)
+        && isOptionalString(data, 'targetEmail', 254)
+        && isOptionalString(data, 'targetUserEmail', 254)
+        && isOptionalNumber(data, 'clientTimestamp')
+        && isOptionalNumber(data, 'createdAtMs')
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('isTest' in data) || data.isTest is bool)
+        && (!('targetRoles' in data) || isValidList(data.targetRoles, 20))
+        && (!('readBy' in data) || isValidList(data.readBy, 500));
+    }
+
+    function isValidFcmToken(data) {
+      return data.keys().hasOnly([
+          'token', 'userName', 'userEmail', 'role', 'platform',
+          'isStandalone', 'userAgent', 'updatedAt', 'updatedAtMs'
+        ])
+        && ('token' in data)
+        && data.token is string
+        && data.token.size() > 10
+        && data.token.size() <= 512
+        && ('userEmail' in data)
+        && data.userEmail is string
+        && data.userEmail.size() > 2
+        && data.userEmail.size() <= 254
+        && ('role' in data)
+        && data.role is string
+        && data.role in ['Admin', 'Supervisor', 'Staff', 'Tech', 'AV', 'Executive', 'Teacher']
+        && isOptionalString(data, 'userName', 200)
+        && isOptionalString(data, 'platform', 50)
+        && isOptionalBool(data, 'isStandalone')
+        && isOptionalString(data, 'userAgent', 600)
+        && (!('updatedAt' in data) || data.updatedAt is timestamp)
+        && isOptionalNumber(data, 'updatedAtMs');
+    }
+
     // ── 1. ทะเบียนผู้ใช้และสิทธิ์ (Users & RBAC) ──────────────────
     match /users/{email} {
       allow get: if isSignedIn() && (authEmail() == email.lower() || isStaffOrAbove());
       allow list: if isStaffOrAbove();
 
       // ผู้ใช้ใหม่สร้างบัญชีตนเองได้เฉพาะ Role = Teacher เท่านั้น (ป้องกัน self-promotion)
-      allow create: if (
-        isSignedIn()
-        && authEmail() == email.lower()
-        && request.resource.data.role == 'Teacher'
-        && request.resource.data.status == 'approved'
-        && (!('email' in request.resource.data)
-          || (request.resource.data.email is string && request.resource.data.email.lower() == authEmail()))
-      ) || isAdminOrSupervisor();
+      allow create: if isValidUser(request.resource.data) && (
+        (
+          isSignedIn()
+          && authEmail() == email.lower()
+          && request.resource.data.role == 'Teacher'
+          && ('status' in request.resource.data)
+          && request.resource.data.status == 'approved'
+          && (!('email' in request.resource.data)
+            || (request.resource.data.email is string && request.resource.data.email.lower() == authEmail()))
+        )
+        || isAdminOrSupervisor()
+      );
 
-      // ผู้ใช้ทั่วไปอัปเดตได้เฉพาะข้อมูลโปรไฟล์ของตนเอง (ห้ามแก้ role, status, email)
-      allow update: if (
-        isApprovedUser()
-        && authEmail() == email.lower()
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'status', 'email'])
-      ) || isAdminOrSupervisor();
+      // ผู้ใช้ทั่วไปอัปเดตได้เฉพาะข้อมูลโปรไฟล์ของตนเอง (ห้ามแก้ role, status, email, createdAt)
+      allow update: if isValidUser(request.resource.data) && (
+        (
+          isApprovedUser()
+          && authEmail() == email.lower()
+          && areImmutableFieldsUnchanged(['role', 'status', 'email', 'createdAt'])
+        )
+        || isAdminOrSupervisor()
+      );
 
       allow delete: if isAdminOrSupervisor();
     }
 
     // ── 2. ใบงานแจ้งซ่อม / ยืมโสตฯ / โครงการ (Tickets) ────────────
     match /tickets/{ticketId} {
-      allow read: if isApprovedUser();
+      // เจ้าหน้าที่/ช่าง/ผู้บริหารอ่านได้ทั้งหมด; ครูอ่านได้เฉพาะใบงานที่ตนเองเป็นเจ้าของ
+      allow get: if isStaffOrAbove() || isTicketReporter();
+      // ใช้ความเท่ากันตรงๆ (ไม่ใช้ .lower()) เพื่อให้ Firestore static query validator อนุญาต .where('reporterEmail', '==', authEmail)
+      allow list: if isStaffOrAbove() || (isApprovedUser() && resource.data.reporterEmail == authEmail());
 
-      allow create: if isApprovedUser() && (
-        isStaffOrAbove()
-        || (
-          ('reporterEmail' in request.resource.data)
-          && request.resource.data.reporterEmail is string
-          && request.resource.data.reporterEmail.lower() == authEmail()
-        )
-      );
+      allow create: if isApprovedUser()
+        && isValidTicket(request.resource.data)
+        && (
+          isStaffOrAbove()
+          || (
+            ('ticketId' in request.resource.data)
+            && request.resource.data.ticketId is string
+            && request.resource.data.ticketId.size() > 0
+            && ('type' in request.resource.data)
+            && request.resource.data.type in ['building', 'it', 'av', 'project']
+            && ('subject' in request.resource.data)
+            && request.resource.data.subject is string
+            && request.resource.data.subject.size() > 0
+            && ('status' in request.resource.data)
+            && request.resource.data.status in ['รอดำเนินการ', 'รอพิจารณาอนุมัติ', 'จัดเตรียมแล้ว']
+            && ('reporterEmail' in request.resource.data)
+            && request.resource.data.reporterEmail is string
+            && request.resource.data.reporterEmail.lower() == authEmail()
+            && !('approvedBy' in request.resource.data)
+            && !('rejectedBy' in request.resource.data)
+            && !('closedBy' in request.resource.data)
+            && !('techName' in request.resource.data)
+            && !('techEmail' in request.resource.data)
+            && !('allocatedBudget' in request.resource.data)
+            && !('rating' in request.resource.data)
+            && !('isArchived' in request.resource.data)
+          )
+        );
 
       // เจ้าหน้าที่/ช่าง/ผู้บริหารจัดการสถานะได้; ผู้แจ้งอัปเดตได้เฉพาะคะแนนประเมินและไฟล์แนบของงานตัวเอง
-      allow update: if isStaffOrAbove() || (
-        isTicketReporter()
-        && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['rating', 'ratingComment', 'ratedBy', 'ratedAt', 'updatedAt', 'chatId', 'image', 'driveFileId', 'document'])
+      allow update: if isValidTicket(request.resource.data) && (
+        (
+          isStaffOrAbove()
+          && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+        )
+        || (
+          isTicketReporter()
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['rating', 'ratingComment', 'ratedBy', 'ratedAt', 'updatedAt', 'chatId', 'fileUrl', 'image', 'driveFileId', 'document'])
+          && (!('chatId' in resource.data) || resource.data.chatId == null || resource.data.chatId == '' || request.resource.data.chatId == resource.data.chatId)
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['rating'])
+            || (('rating' in request.resource.data) && (request.resource.data.rating is int || request.resource.data.rating is float) && request.resource.data.rating >= 1 && request.resource.data.rating <= 5))
+        )
       );
 
       allow delete: if isAdminOrSupervisor();
     }
 
-    // ── 3. ห้องแชทประจำใบงาน (Chats) ─────────────────────────────
-    match /chats/{roomId}/messages/{msgId} {
-      allow read, create: if isApprovedUser();
-      allow update, delete: if isAdminOrSupervisor();
+    // ── 3. ห้องแชทประจำใบงาน (Chats & Messages) ───────────────────
+    match /chats/{roomId} {
+      allow read: if isStaffOrAbove() || (
+        isApprovedUser()
+        && ('reporterEmail' in resource.data)
+        && resource.data.reporterEmail is string
+        && resource.data.reporterEmail.lower() == authEmail()
+      );
+
+      allow create: if isApprovedUser()
+        && isValidChatRoom(request.resource.data)
+        && (
+          isStaffOrAbove()
+          || (
+            ('reporterEmail' in request.resource.data)
+            && request.resource.data.reporterEmail is string
+            && request.resource.data.reporterEmail.lower() == authEmail()
+            && chatRoomTicketOwnedByCaller(roomId, request.resource.data.ticketId)
+          )
+        );
+
+      allow update: if isAdminOrSupervisor() && isValidChatRoom(request.resource.data);
+      allow delete: if isAdminOrSupervisor();
+
+      match /messages/{msgId} {
+        allow read: if isStaffOrAbove() || isChatRoomOwner(roomId);
+
+        allow create: if isApprovedUser()
+          && isValidChatMessage(request.resource.data)
+          && (
+            request.resource.data.message.size() > 0
+            || (
+              ('attachmentUrl' in request.resource.data)
+              && request.resource.data.attachmentUrl is string
+              && request.resource.data.attachmentUrl.size() > 0
+            )
+          )
+          && (
+            isStaffOrAbove()
+            || (
+              isChatRoomOwner(roomId)
+              && request.resource.data.role in ['user', 'teacher', 'Teacher']
+            )
+          );
+
+        allow update: if isAdminOrSupervisor() && isValidChatMessage(request.resource.data);
+        allow delete: if isAdminOrSupervisor();
+      }
     }
 
     // ── 4. ตัวนับเลขรันใบงานรายปี (System Counters) ────────────────
     match /system_counters/{counterId} {
       allow read: if isApprovedUser();
-      allow write: if (isApprovedUser() && counterId == 'tickets') || isAdminOrSupervisor();
+
+      allow create: if isValidSystemCounter(request.resource.data) && (
+        (isApprovedUser() && counterId == 'tickets')
+        || isAdminOrSupervisor()
+      );
+
+      allow update: if isValidSystemCounter(request.resource.data) && (
+        isAdminOrSupervisor()
+        || (
+          isApprovedUser()
+          && counterId == 'tickets'
+          && request.resource.data.diff(resource.data).affectedKeys().size() == 1
+          && request.resource.data.diff(resource.data).removedKeys().size() == 0
+        )
+      );
+
+      allow delete: if isAdminOrSupervisor();
     }
 
     // ── 5. ข้อมูลหลักและการตั้งค่าระบบ (Master Data) ───────────────
     match /master_data/{docId} {
       allow read: if isApprovedUser();
-      allow write: if isMasterDataManager();
+      allow create, update: if isMasterDataManager() && isValidMasterData(docId, request.resource.data);
+      allow delete: if isAdminOrSupervisor();
     }
 
     // ── 6. คลังเอกสารระบบ (Documents) ────────────────────────────
     match /documents/{docId} {
       allow read: if isApprovedUser();
-      allow create, update, delete: if isDocManager();
+      allow create: if isDocManager() && isValidDocument(request.resource.data);
+      allow update: if isDocManager()
+        && isValidDocument(request.resource.data)
+        && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+      allow delete: if isDocManager();
     }
 
     // ── 7. รายงานแจ้งปัญหาระบบ (Bug Reports) ─────────────────────
     match /bug_reports/{bugId} {
-      allow create: if isApprovedUser() && (
-        isAdminOrSupervisor()
-        || !('reporterEmail' in request.resource.data)
-        || request.resource.data.reporterEmail == ''
-        || (request.resource.data.reporterEmail is string && request.resource.data.reporterEmail.lower() == authEmail())
-      );
+      allow create: if isApprovedUser()
+        && isValidBugReport(request.resource.data)
+        && (
+          isAdminOrSupervisor()
+          || (
+            (!('status' in request.resource.data) || request.resource.data.status == 'รอดำเนินการ')
+            && (
+              !('reporterEmail' in request.resource.data)
+              || request.resource.data.reporterEmail == ''
+              || (request.resource.data.reporterEmail is string && request.resource.data.reporterEmail.lower() == authEmail())
+            )
+          )
+        );
 
       allow read: if isAdminOrSupervisor() || (
         isApprovedUser()
@@ -156,21 +762,47 @@ service cloud.firestore {
         && resource.data.reporterEmail.lower() == authEmail()
       );
 
-      allow update, delete: if isAdminOrSupervisor();
+      allow update: if isAdminOrSupervisor()
+        && isValidBugReport(request.resource.data)
+        && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+
+      allow delete: if isAdminOrSupervisor();
     }
 
     // ── 8. ระบบแจ้งเตือนเรียลไทม์ (Notifications) ─────────────────
     match /notifications/{notifId} {
-      allow read, create: if isApprovedUser();
-
-      allow update: if isAdminOrSupervisor() || (
-        isApprovedUser()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy'])
+      allow read: if isStaffOrAbove() || (
+        isApprovedUser() && (
+          (('reporterEmail' in resource.data) && resource.data.reporterEmail is string && resource.data.reporterEmail.lower() == authEmail())
+          || (('targetEmail' in resource.data) && resource.data.targetEmail is string && resource.data.targetEmail.lower() == authEmail())
+          || (('targetUserEmail' in resource.data) && resource.data.targetUserEmail is string && resource.data.targetUserEmail.lower() == authEmail())
+        )
       );
 
-      allow delete: if isStaffOrAbove() || (
-        isApprovedUser()
+      allow create: if isApprovedUser()
+        && isValidNotification(request.resource.data)
         && (
+          isStaffOrAbove()
+          || (
+            ('reporterEmail' in request.resource.data)
+            && request.resource.data.reporterEmail is string
+            && request.resource.data.reporterEmail.lower() == authEmail()
+            && (!('isTest' in request.resource.data) || request.resource.data.isTest == false)
+          )
+        );
+
+      allow update: if isValidNotification(request.resource.data)
+        && areImmutableFieldsUnchanged(['id', 'senderSessionId', 'createdAt', 'createdAtMs', 'clientTimestamp', 'ticketId', 'reporterEmail'])
+        && (
+          isAdminOrSupervisor()
+          || (
+            isStaffOrAbove()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy'])
+          )
+        );
+
+      allow delete: if isStaffOrAbove() || (
+        isApprovedUser() && (
           (('reporterEmail' in resource.data) && resource.data.reporterEmail is string && resource.data.reporterEmail.lower() == authEmail())
           || (('targetEmail' in resource.data) && resource.data.targetEmail is string && resource.data.targetEmail.lower() == authEmail())
         )
@@ -186,11 +818,19 @@ service cloud.firestore {
         && resource.data.userEmail.lower() == authEmail()
       );
 
-      allow create, update: if isApprovedUser()
-        && ('userEmail' in request.resource.data)
-        && request.resource.data.userEmail is string
+      allow create: if isApprovedUser()
+        && isValidFcmToken(request.resource.data)
         && request.resource.data.userEmail.lower() == authEmail()
         && request.resource.data.role == userRole();
+
+      allow update: if isApprovedUser()
+        && isValidFcmToken(request.resource.data)
+        && request.resource.data.userEmail.lower() == authEmail()
+        && request.resource.data.role == userRole()
+        && (
+          isAdminOrSupervisor()
+          || (('userEmail' in resource.data) && resource.data.userEmail is string && resource.data.userEmail.lower() == authEmail())
+        );
 
       allow delete: if isAdminOrSupervisor() || (
         isApprovedUser()
