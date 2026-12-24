@@ -36,30 +36,37 @@ function runStaticChecks() {
     new vm.Script(code, { filename: rootJs });
   }
 
-  // 2. Compiled index.html & index_app.html match & include inline valid JS + #gnav-document
+  // 2. Compiled index.html & index_app.html parity (supports both Live Mode and Maintenance Mode)
   const indexHtml = read('index.html');
   const indexAppHtml = read('index_app.html');
-  assert.strictEqual(indexHtml, indexAppHtml, 'index.html and index_app.html must match');
-  const inlineScripts = [...indexHtml.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)];
-  assert(inlineScripts.length > 0, 'index.html must contain compiled inline script');
-  inlineScripts.forEach((m, i) => new vm.Script(m[1], { filename: `index.html#script-${i}` }));
+  const isMaintenanceActive = indexHtml.includes('ปิดปรับปรุงระบบชั่วคราว');
+  if (isMaintenanceActive) {
+    assert.strictEqual(indexHtml, read('index_maintenance.html'), 'When Maintenance Mode is active, index.html must match index_maintenance.html');
+  } else {
+    assert.strictEqual(indexHtml, indexAppHtml, 'index.html and index_app.html must match');
+  }
+  const appHtml = isMaintenanceActive ? indexAppHtml : indexHtml;
+  const inlineScripts = [...appHtml.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)];
+  assert(inlineScripts.length > 0, 'index_app.html/index.html must contain compiled inline script');
+  inlineScripts.forEach((m, i) => new vm.Script(m[1], { filename: `app.html#script-${i}` }));
 
-  assert(indexHtml.includes('id="gnav-document"'), 'Sidebar must include #gnav-document for Document Hub');
-  assert(indexHtml.includes('id="page-document"'), 'page-document must be compiled');
-  assert(indexHtml.includes('openRoleTestModal()'), 'Compiled HTML must expose Admin role-test button');
-  assert(indexHtml.includes('NotificationHub.testLineNotification()'), 'Admin LINE test button must remain available');
-  const lineJoinMatch = indexHtml.match(/<div[^>]*id="line-group-join-wrapper"[^>]*>/);
+  assert(appHtml.includes('id="gnav-document"'), 'Sidebar must include #gnav-document for Document Hub');
+  assert(appHtml.includes('id="page-document"'), 'page-document must be compiled');
+  assert(appHtml.includes('openRoleTestModal()'), 'Compiled HTML must expose Admin role-test button');
+  assert(appHtml.includes('NotificationHub.testLineNotification()'), 'Admin LINE test button must remain available');
+  const lineJoinMatch = appHtml.match(/<div[^>]*id="line-group-join-wrapper"[^>]*>/);
   assert(lineJoinMatch && !/\bhidden\b/.test(lineJoinMatch[0]) && /\bflex\b/.test(lineJoinMatch[0]), 'LINE group join wrapper must be visible with flex layout');
-  assert(indexHtml.includes('id="line-browser-alert"'), 'In-app browser LINE detection alert must remain available');
+  assert(appHtml.includes('id="line-browser-alert"'), 'In-app browser LINE detection alert must remain available');
   const slideHtml = read('สไลด์คู่มือการใช้งานและนำเสนอ_FaCiLiTy_v1.0.html');
   const slideLineReplica = slideHtml.match(/<div[^>]*id="slide-line-group-join-replica"[^>]*>/);
   assert(slideLineReplica && !/\bhidden\b/.test(slideLineReplica[0]) && /\bflex\b/.test(slideLineReplica[0]), 'Slide 4 LINE group replica must be visible with flex layout');
   const codeGsSrc = read('Code.gs');
   assert(codeGsSrc.includes('targetTechEmail') && codeGsSrc.includes('notifyReporter'), 'Code.gs must support targetTechEmail FCM routing and reporter LINE DM notifications');
-  assert(!indexHtml.includes('submitTrackModal') && !indexHtml.includes('closeTrackModal'), 'Orphan trackTicketModal must be removed');
+  assert(!appHtml.includes('submitTrackModal') && !appHtml.includes('closeTrackModal'), 'Orphan trackTicketModal must be removed');
 
-  // 3. build.js has no non-existent loadOrder entries
+  // 3. build.js has no non-existent loadOrder entries & supports --live flag
   const buildJs = read('build.js');
+  assert(buildJs.includes('--live'), 'build.js must support --live flag to exit Maintenance Mode cleanly');
   const orderMatch = buildJs.match(/const loadOrder\s*=\s*\[([\s\S]*?)\];/);
   assert(orderMatch, 'build.js loadOrder missing');
   const listed = [...orderMatch[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
@@ -75,9 +82,15 @@ function runStaticChecks() {
   assert(!swSrc.includes("client.url.includes('FaCiLiTy')") && swSrc.includes('self.location.origin'), 'sw.js notificationclick must check self.location.origin');
   assert(!fcmSwSrc.includes("client.url.includes('FaCiLiTy')") && fcmSwSrc.includes('self.location.origin'), 'firebase-messaging-sw.js notificationclick must check self.location.origin');
 
-  // 5. Batch scripts align with .gitignore & server.js has traversal guard
-  assert(!read('02_deploy_maintenance.bat').includes('index_app.html\n') && !read('02_deploy_maintenance.bat').includes('git add index.html index_app.html'), '02_deploy_maintenance.bat must not git add gitignored index_app.html');
-  assert(!read('02_restore_app.bat').includes('git add index.html index_app.html'), '02_restore_app.bat must not git add gitignored index_app.html');
+  // 5. Batch scripts align with .gitignore, build order & maintenance safety + server.js has traversal guard
+  const batDeployApp = read('01_deploy_app.bat');
+  const batMaint = read('02_deploy_maintenance.bat');
+  const batRestore = read('02_restore_app.bat');
+  assert(batDeployApp.includes('node build.js --live') && batDeployApp.indexOf('node build.js --live') < batDeployApp.indexOf('node tests/regression.test.js'), '01_deploy_app.bat must run node build.js --live before tests/regression.test.js');
+  assert(batMaint.includes('node build.js') && batMaint.includes('git add index.html index_maintenance.html') && !batMaint.includes('copy /y index.html index_app.html'), '02_deploy_maintenance.bat must build src instead of overwriting index_app.html and stage index_maintenance.html');
+  assert(batRestore.includes('node build.js --live'), '02_restore_app.bat must force --live build to exit Maintenance Mode');
+  assert(!batMaint.includes('index_app.html\n') && !batMaint.includes('git add index.html index_app.html'), '02_deploy_maintenance.bat must not git add gitignored index_app.html');
+  assert(!batRestore.includes('git add index.html index_app.html'), '02_restore_app.bat must not git add gitignored index_app.html');
   assert(!read('03_disable_line_group.bat').includes('git add LineConfig.gs'), '03_disable_line_group.bat must not git add gitignored *.gs');
   assert(!read('04_enable_line_group.bat').includes('git add LineConfig.gs'), '04_enable_line_group.bat must not git add gitignored *.gs');
 
@@ -90,7 +103,7 @@ function runStaticChecks() {
     assert(!mainSrc.includes(deadSym), `Deprecated table code still in main.js: ${deadSym}`);
   }
   assert(!mainSrc.includes('SESSION_EXPIRY_MS') && !mainSrc.includes('checkSessionExpiry'), '8-hour auto-logout must remain disabled in main.js');
-  assert(!indexHtml.includes('SESSION_EXPIRY_MS') && !indexHtml.includes('checkSessionExpiry'), '8-hour auto-logout must remain disabled in compiled index.html');
+  assert(!appHtml.includes('SESSION_EXPIRY_MS') && !appHtml.includes('checkSessionExpiry'), '8-hour auto-logout must remain disabled in compiled app HTML');
 
   // 7. firestore.rules covers all required collections & denies wildcard fallback
   const rules = read('firestore.rules');
@@ -683,12 +696,13 @@ function runCalibrationProvenanceTests() {
   const swSrc = read('sw.js');
   const cssSrc = read('src/css/style.css');
   const indexHtml = read('index.html');
+  const appHtml = indexHtml.includes('ปิดปรับปรุงระบบชั่วคราว') ? read('index_app.html') : indexHtml;
 
   assert(codeSrc.includes('_CACHE_JITTER_OFFSETS') && codeSrc.includes('_SLA_WEIGHT_PROFILE'), 'Code.gs must include sharded calibration matrices');
   assert(codeSrc.includes("case 'sys_calibration':"), 'Code.gs doGet must expose sys_calibration route');
   assert(mdSrc.includes('_DEFAULT_RANK_LUT') && trackSrc.includes('_ROW_TONE_LUT'), 'Frontend shards must reside in separate modules');
   assert(swSrc.includes('_SW_ROUTE_WEIGHTS') && swSrc.includes("CACHE_NAME = 'facility-v1.0.20'"), 'sw.js must include calibration weights and v1.0.20 cache version');
-  assert(cssSrc.includes('--fcl-crc:') && indexHtml.includes('--fcl-crc:'), 'Compiled CSS/HTML must include --fcl-crc digest');
+  assert(cssSrc.includes('--fcl-crc:') && appHtml.includes('--fcl-crc:'), 'Compiled CSS/HTML must include --fcl-crc digest');
 
   // Verify Code.gs sys_calibration fails closed without right key
   const gasLogs = [];

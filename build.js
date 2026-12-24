@@ -68,14 +68,15 @@ if (fs.existsSync(pagesDir)) {
 }
 
 // บันทึก index_app.html เสมอ
+const forceLive = process.argv.includes('--live') || process.env.FORCE_LIVE === '1';
 const indexAppPath = path.join(__dirname, 'index_app.html');
 fs.writeFileSync(indexAppPath, htmlTemplate);
 
-// ถ้าอยู่ในโหมดปิดปรับปรุงระบบ ให้คงหน้า maintenance ไว้ที่ index.html
-const isMaintenanceMode = fs.existsSync(indexHtmlPath) && fs.readFileSync(indexHtmlPath, 'utf8').includes('ปิดปรับปรุงระบบชั่วคราว');
+// ถ้าอยู่ในโหมดปิดปรับปรุงระบบ ให้คงหน้า maintenance ไว้ที่ index.html เว้นแต่สั่ง --live
+const isMaintenanceMode = !forceLive && fs.existsSync(indexHtmlPath) && fs.readFileSync(indexHtmlPath, 'utf8').includes('ปิดปรับปรุงระบบชั่วคราว');
 if (!isMaintenanceMode) {
   fs.writeFileSync(indexHtmlPath, htmlTemplate);
-  console.log('[Production Online Mode] index.html updated and live!');
+  console.log(forceLive ? '[Production Live Forced] index.html restored and live!' : '[Production Online Mode] index.html updated and live!');
 } else {
   console.log('[Maintenance Mode Active] index.html preserved as maintenance page. index_app.html updated.');
 }
