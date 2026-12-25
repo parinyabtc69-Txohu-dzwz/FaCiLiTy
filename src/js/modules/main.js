@@ -660,7 +660,9 @@ const ResourceHubCore = {
       }
 
       const btn = $('btnSubmitRepair');
-      if (!subject || !reporter) return alertBox('warning', 'กรอกข้อมูลไม่ครบ', 'กรุณากรอกหัวข้อปัญหา');
+      if (!subject || !reporter || !rawLoc || !detail) {
+        return alertBox('warning', 'กรอกข้อมูลไม่ครบ', 'กรุณากรอกชื่อผู้แจ้ง เลือกสถานที่/ห้อง หัวข้อ และรายละเอียดปัญหาให้ครบถ้วน');
+      }
       setBusy(btn, true);
       try {
         const file = await readFile($('file').files[0]);
@@ -677,7 +679,7 @@ const ResourceHubCore = {
         nav('page-home');
       } catch (e) {
         setBusy(btn, false, '<i class="fa-solid fa-paper-plane"></i> <span>ส่งเรื่องแจ้งซ่อม</span>');
-        alertBox('error', 'ข้อผิดพลาด', e.message || 'ไม่สามารถดำเนินการได้');
+        await promptAuthRecoveryOnSubmitError(e);
       }
     },
     // ฟังก์ชันเก่า (ยังเหลือไว้): ระบบขอยืมอุปกรณ์โสตฯ
@@ -723,7 +725,7 @@ const ResourceHubCore = {
         nav('page-home');
       } catch (e) {
         setBusy(btn, false, '<i class="fa-solid fa-paper-plane"></i> <span>ยืนยันการขอยืมอุปกรณ์</span>');
-        alertBox('error', 'ข้อผิดพลาด', e.message || 'ไม่สามารถดำเนินการได้');
+        await promptAuthRecoveryOnSubmitError(e);
       }
     },
     // ดึงและแสดงข้อมูลสรุปสำหรับหน้า Dashboard (คำนวณตัวเลข, เปลี่ยนกราฟ, แถบความคืบหน้า)
@@ -1384,19 +1386,25 @@ async function handleCredentialResponse(response) {
 
     // 1.5 เชื่อมต่อ Firebase Authentication (signInWithCredential) เพื่อใช้สิทธิ์ firestore.rules
     if (!window.firestoreDb && typeof initFirebase === 'function') initFirebase();
+    let fbAuthError = null;
     if (typeof firebase !== 'undefined' && firebase.auth && firebase.auth.GoogleAuthProvider) {
       try {
         const authInst = window.firebaseAuth || (typeof firebaseAuth !== 'undefined' ? firebaseAuth : firebase.auth());
         if (authInst && typeof authInst.signInWithCredential === 'function') {
           const firebaseCred = firebase.auth.GoogleAuthProvider.credential(response.credential);
-          await withTimeout(authInst.signInWithCredential(firebaseCred), 5000);
+          await withTimeout(authInst.signInWithCredential(firebaseCred), 10000);
         }
       } catch (authErr) {
+        fbAuthError = authErr;
         console.warn('Firebase signInWithCredential note:', authErr && authErr.code ? authErr.code : authErr);
         if (authErr && authErr.code === 'auth/user-disabled') {
           throw new Error('บัญชีของคุณถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ');
         }
       }
+    }
+    const activeAuthInst = window.firebaseAuth || (typeof firebase !== 'undefined' && typeof firebase.auth === 'function' ? firebase.auth() : null);
+    if (fbAuthError || (activeAuthInst && !activeAuthInst.currentUser)) {
+      throw new Error('ไม่สามารถเชื่อมต่อสิทธิ์ฐานข้อมูล Google/Firebase ได้ กรุณารีเฟรชหน้าแล้วเข้าสู่ระบบใหม่อีกครั้ง');
     }
 
     const email = googleUser.email.toLowerCase().trim();
@@ -1541,6 +1549,10 @@ function finalizeLogin(name, role, email) {
   else localStorage.removeItem('logged_admin');
 
   updateSessionUI();
+  // โหลด MasterData สดจาก Firestore หลังยืนยันตัวตนสำเร็จ
+  if (window.MasterData && typeof window.MasterData.load === 'function') {
+    window.MasterData.load(true).catch(() => {});
+  }
   // ดึงข้อมูลหลักใน background ทันที เพื่อให้ Dashboard โหลดเร็วขึ้น
   if (isAdminLoggedIn) prefetchAllData();
 
@@ -1607,13 +1619,21 @@ function handleGlobalLogout() {
 async function syncSessionUserFromFirestore() {
   try {
     const savedEmail = String(currentEmail || localStorage.getItem('logged_email') || '').trim().toLowerCase();
-    if (!savedEmail) return null;
+    const hasLegacySession = Boolean(savedEmail || currentTeacher || localStorage.getItem('logged_teacher'));
+    if (!hasLegacySession) return null;
 
     const authInst = window.firebaseAuth || (typeof firebase !== 'undefined' && typeof firebase.auth === 'function' ? firebase.auth() : null);
     const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
     const isLocalBypass = isLocalHost && localStorage.getItem('local_dev_bypass') === '1' && !(authInst && authInst.currentUser);
     if (isLocalBypass) {
       return { email: savedEmail, role: currentRole, status: 'approved', localBypass: true };
+    }
+
+    // หากมีเซสชันค้างในเครื่องโดยไม่มีอีเมลหรือไม่มี Firebase Auth (เช่น เซสชันเก่าก่อนอัปเดตหรือเข้าผ่าน LINE) ให้แจ้งล็อกอิน Google ใหม่
+    if (!savedEmail || (authInst && !authInst.currentUser)) {
+      handleGlobalLogout({ silent: true });
+      alertBox('info', 'อัปเดตระบบความปลอดภัย', 'กรุณาเข้าสู่ระบบด้วย Google ใหม่อีกครั้งเพื่อเชื่อมต่อสิทธิ์ Firebase Auth ครับ');
+      return null;
     }
 
     if (!window.firestoreDb && typeof initFirebase === 'function') initFirebase();
@@ -2641,6 +2661,41 @@ async function getNextTicketSequence(typeForFirebase) {
   return `${prefix}${thaiYear2}-TMP${fallbackSuffix}`;
 }
 
+async function promptAuthRecoveryOnSubmitError(e) {
+  const msg = String((e && e.message) || '');
+  const code = String((e && e.code) || '');
+  const isAuthOrPerm =
+    code === 'auth-required' ||
+    Boolean(e && e.isPermissionDenied) ||
+    /permission-denied|Missing or insufficient permissions/i.test(msg);
+  if (!isAuthOrPerm) {
+    return alertBox('error', 'ข้อผิดพลาด', msg || 'ไม่สามารถดำเนินการได้');
+  }
+  const authInst = window.firebaseAuth || (typeof firebase !== 'undefined' && typeof firebase.auth === 'function' ? firebase.auth() : null);
+  const missingFbAuth = !authInst || !authInst.currentUser;
+  const isInLine = /Line/i.test(navigator.userAgent || '');
+  const title = missingFbAuth ? 'กรุณายืนยันตัวตน Google อีกครั้ง' : 'บัญชีไม่มีสิทธิ์ส่งรายการ (Permission Denied)';
+  const html = missingFbAuth
+    ? '<p class="text-sm text-slate-600 leading-relaxed">เซสชันยืนยันตัวตนกับฐานข้อมูลยังไม่เชื่อมต่อ (หรือเข้าใช้งานจากเซสชันเดิม / LINE)<br>กรุณากดปุ่มด้านล่างเพื่อเข้าสู่ระบบด้วย Google ใหม่อีกครั้งครับ</p>'
+    : '<p class="text-sm text-slate-600 leading-relaxed">สิทธิ์หรือสถานะของบัญชีในระบบอาจยังไม่ได้รับอนุมัติ หรือข้อมูลบัญชีไม่ตรงกัน<br>ลองกดเข้าสู่ระบบด้วย Google ใหม่อีกครั้ง หรือติดต่อผู้ดูแลระบบครับ</p>';
+  const res = await Swal.fire({
+    icon: 'warning',
+    title,
+    html,
+    showCancelButton: true,
+    confirmButtonText: isInLine ? 'เปิดเบราว์เซอร์เพื่อเข้าสู่ระบบ Google' : 'ไปหน้าเข้าสู่ระบบ Google',
+    cancelButtonText: 'ปิด',
+    confirmButtonColor: '#265D5A'
+  });
+  if (res && res.isConfirmed) {
+    if (isInLine && typeof openInExternalBrowser === 'function') {
+      openInExternalBrowser();
+    } else {
+      handleGlobalLogout({ silent: true });
+    }
+  }
+}
+
 // ==========================================
 // 12. ระบบส่งแบบฟอร์มกลาง (Generic Form Submission)
 // ==========================================
@@ -2650,6 +2705,30 @@ async function backgroundSubmitAndSync(payload, typeForFirebase, subject, detail
   }
   if (!window.firestoreDb) {
     throw new Error('ไม่สามารถเชื่อมต่อฐานข้อมูลหลัก (Firestore) ได้ กรุณารีเฟรชหน้าเว็บแล้วลองใหม่');
+  }
+
+  const authInst = window.firebaseAuth || (typeof firebase !== 'undefined' && typeof firebase.auth === 'function' ? firebase.auth() : null);
+  const isLocalHost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+  const isLocalBypass = isLocalHost && localStorage.getItem('local_dev_bypass') === '1';
+  const fbUser = authInst && authInst.currentUser ? authInst.currentUser : null;
+
+  if (authInst && !fbUser && !isLocalBypass) {
+    const authErr = new Error('กรุณาเข้าสู่ระบบด้วย Google ใหม่อีกครั้งก่อนส่งเรื่อง');
+    authErr.code = 'auth-required';
+    throw authErr;
+  }
+
+  const authEmailStr = (fbUser && fbUser.email) ? String(fbUser.email).trim().toLowerCase() : '';
+  const reporterEmailVal = (authEmailStr || currentEmail || localStorage.getItem('logged_email') || '').trim().toLowerCase();
+  if (authEmailStr && authEmailStr !== String(currentEmail || '').trim().toLowerCase()) {
+    currentEmail = authEmailStr;
+    window.currentEmail = authEmailStr;
+    try { localStorage.setItem('logged_email', authEmailStr); } catch (_) {}
+  }
+  if (!reporterEmailVal && !isLocalBypass) {
+    const emailErr = new Error('ไม่พบอีเมลผู้ใช้งาน กรุณาเข้าสู่ระบบด้วย Google ใหม่อีกครั้ง');
+    emailErr.code = 'auth-required';
+    throw emailErr;
   }
 
   let ticketId = await getNextTicketSequence(typeForFirebase);
@@ -2675,7 +2754,6 @@ async function backgroundSubmitAndSync(payload, typeForFirebase, subject, detail
     if (!isNaN(dObj.getTime())) parsedIncidentDate = dObj;
   }
 
-  const reporterEmailVal = (currentEmail || localStorage.getItem('logged_email') || '').trim().toLowerCase();
   const docData = {
     ticketId,
     chatId: `${ticketId}_${Date.now()}`,
@@ -2695,10 +2773,19 @@ async function backgroundSubmitAndSync(payload, typeForFirebase, subject, detail
   };
 
   // 1. บันทึกเข้า Firebase และรอคำยืนยันก่อนแจ้งผู้ใช้งานสำเร็จ
-  const writePromise = ticketsCol.doc(ticketId).set(docData);
-  await (typeof window.withTimeout === 'function'
-    ? window.withTimeout(writePromise, 10000)
-    : writePromise);
+  try {
+    const writePromise = ticketsCol.doc(ticketId).set(docData);
+    await (typeof window.withTimeout === 'function'
+      ? window.withTimeout(writePromise, 10000)
+      : writePromise);
+  } catch (writeErr) {
+    const codeStr = String((writeErr && writeErr.code) || '');
+    const msgStr = String((writeErr && writeErr.message) || '');
+    if (codeStr.includes('permission') || /permission|insufficient/i.test(msgStr)) {
+      writeErr.isPermissionDenied = true;
+    }
+    throw writeErr;
+  }
   console.log('🔥 Instant Firebase save success for ticket:', ticketId);
 
   if (window.TrackUI && typeof window.TrackUI.load === 'function') {
@@ -2798,7 +2885,7 @@ async function submitGenericForm(config) {
     nav('page-home');
   } catch (e) {
     setBusy(btn, false, config.btnOriginalHtml);
-    alertBox('error', 'ข้อผิดพลาด', e.message || 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้');
+    await promptAuthRecoveryOnSubmitError(e);
   }
 }
 
@@ -3986,8 +4073,11 @@ document.addEventListener('DOMContentLoaded', () => {
   if (authInst && typeof authInst.onAuthStateChanged === 'function') {
     let didInitialSync = false;
     authInst.onAuthStateChanged(fbUser => {
+      if (fbUser && window.MasterData && typeof window.MasterData.load === 'function') {
+        window.MasterData.load(true).catch(() => {});
+      }
       if (didInitialSync) return;
-      if (!fbUser && localStorage.getItem('logged_email')) {
+      if (!fbUser && (localStorage.getItem('logged_email') || localStorage.getItem('logged_teacher'))) {
         // รอให้ Firebase Auth โหลดเซสชันจาก IndexedDB ให้เสร็จก่อน หรือ fallback sync หลัง 1.5 วิ
         setTimeout(() => {
           if (!didInitialSync) {

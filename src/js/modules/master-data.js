@@ -210,9 +210,28 @@ const MasterData = (() => {
     }
   }
 
+  function applyDefaultSeedFallback() {
+    if (!Array.isArray(state.locations) || state.locations.length === 0) {
+      state.locations = cloneItems(DEFAULT_DATA.locations);
+    }
+    if (!Array.isArray(state.departments) || state.departments.length === 0) {
+      state.departments = cloneItems(DEFAULT_DATA.departments);
+    }
+    if (!Array.isArray(state.projects) || state.projects.length === 0) {
+      state.projects = cloneItems(DEFAULT_DATA.projects);
+    }
+    if (!Array.isArray(state.mechanics) || state.mechanics.length === 0) {
+      state.mechanics = cloneItems(DEFAULT_DATA.mechanics);
+    }
+    if (!state.settings || typeof state.settings !== 'object') {
+      state.settings = { ...DEFAULT_DATA.settings };
+    }
+  }
+
   // ดึงข้อมูลจาก Firebase Collection 'master_data'
   async function load(force = false) {
     loadCache();
+    applyDefaultSeedFallback();
     renderMasterDataUI();
     initFormDropdowns();
 
@@ -222,6 +241,12 @@ const MasterData = (() => {
 
     if (!window.firestoreDb && typeof initFirebase === 'function') {
       initFirebase();
+    }
+
+    // หากยังไม่ยืนยันตัวตน Firebase Auth ให้ใช้ DEFAULT_DATA / Cache ไปก่อน ไม่ยิงอ่าน Firestore เพื่อกัน permission-denied error บนหน้า Login
+    const authInst = window.firebaseAuth || (typeof firebase !== 'undefined' && typeof firebase.auth === 'function' ? firebase.auth() : null);
+    if (authInst && !authInst.currentUser) {
+      return state;
     }
 
     if (!window.firestoreDb) {
@@ -303,7 +328,8 @@ const MasterData = (() => {
           }, err => console.warn('MasterData real-time sync error:', err));
       }
     } catch (e) {
-      console.error('MasterData load error:', e);
+      console.warn('MasterData load warning:', (e && e.message) ? e.message : e);
+      applyDefaultSeedFallback();
       renderMasterDataUI();
       initFormDropdowns();
     }

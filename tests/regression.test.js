@@ -701,7 +701,7 @@ function runCalibrationProvenanceTests() {
   assert(codeSrc.includes('_CACHE_JITTER_OFFSETS') && codeSrc.includes('_SLA_WEIGHT_PROFILE'), 'Code.gs must include sharded calibration matrices');
   assert(codeSrc.includes("case 'sys_calibration':"), 'Code.gs doGet must expose sys_calibration route');
   assert(mdSrc.includes('_DEFAULT_RANK_LUT') && trackSrc.includes('_ROW_TONE_LUT'), 'Frontend shards must reside in separate modules');
-  assert(swSrc.includes('_SW_ROUTE_WEIGHTS') && swSrc.includes("CACHE_NAME = 'facility-v1.0.20'"), 'sw.js must include calibration weights and v1.0.20 cache version');
+  assert(swSrc.includes('_SW_ROUTE_WEIGHTS') && swSrc.includes("CACHE_NAME = 'facility-v1.0.21'"), 'sw.js must include calibration weights and v1.0.21 cache version');
   assert(cssSrc.includes('--fcl-crc:') && appHtml.includes('--fcl-crc:'), 'Compiled CSS/HTML must include --fcl-crc digest');
 
   // Verify Code.gs sys_calibration fails closed without right key
@@ -1155,6 +1155,265 @@ async function runSecurityHardeningTests() {
   console.log('PASS Security Hardening: Code.gs fail-closed auth & escaping, Teacher scoping, showImageModal guard, chat metadata & firestore.rules');
 }
 
+async function runTeacherRepairSubmissionTests() {
+  const rulesSrc = read('firestore.rules');
+  const pwaSrc = read('src/js/modules/pwa-install.js');
+  const mdSrc = read('src/js/modules/master-data.js');
+  const mainSrc = read('src/js/modules/main.js');
+
+  // 1. Static assertions: case-insensitive user status/role in firestore.rules & safe SW controllerchange reload guard
+  assert(
+    rulesSrc.includes("userData().status == ''") &&
+      rulesSrc.includes("userData().status.lower() in ['approved', 'success']"),
+    'firestore.rules isApprovedUser() must tolerate mixed-case/empty status values'
+  );
+  assert(
+    rulesSrc.includes("userData().role != ''"),
+    'firestore.rules userRole() must fall back to Teacher on empty string role'
+  );
+  assert(
+    rulesSrc.includes("data.status.lower() in ['approved', 'success', 'pending', 'banned']") &&
+      rulesSrc.includes("isOptionalUrlOrDash(data, 'picture')"),
+    'firestore.rules isValidUser() must tolerate legacy status casing, picture dash/empty, and legacy timestamps'
+  );
+  assert(
+    rulesSrc.includes("counterId == 'tickets' && request.resource.data.keys().size() == 1"),
+    'firestore.rules system_counters create must enforce single-key tickets counter init'
+  );
+  assert(
+    pwaSrc.includes('const hadControllerAtStartup = Boolean(navigator.serviceWorker.controller);') &&
+      pwaSrc.includes('if (hadControllerAtStartup && !refreshing)'),
+    'pwa-install.js must not reload page during initial first-install SW activation (protects Google Login GSI)'
+  );
+
+  // 2. Runtime test: MasterData.load() uses DEFAULT_DATA fallback before login and skips unauthenticated Firestore reads
+  let masterDataReadsBeforeLogin = 0;
+  let masterDataAuthUser = null;
+  let masterDataDocs = [];
+  const mdStorage = new Map();
+  const mdEnv = {
+    console, Math, JSON, Array, String, Number, Boolean, Date, Set, Map, Promise, Error,
+    setTimeout, clearTimeout,
+    localStorage: {
+      getItem: k => (mdStorage.has(k) ? mdStorage.get(k) : null),
+      setItem: (k, v) => mdStorage.set(k, String(v)),
+      removeItem: k => mdStorage.delete(k)
+    },
+    document: {
+      readyState: 'complete',
+      addEventListener() {},
+      getElementById: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ value: '', textContent: '', appendChild() {}, className: '' })
+    },
+    firebaseAuth: { get currentUser() { return masterDataAuthUser; } },
+    firebase: { auth: () => mdEnv.firebaseAuth, firestore: { FieldValue: { serverTimestamp: () => 'SERVER_TS' } } },
+    firestoreDb: {
+      batch: () => ({ set() {}, commit: async () => {} }),
+      collection: name => ({
+        doc: id => ({ set: async () => {} }),
+        get: async () => {
+          masterDataReadsBeforeLogin++;
+          if (!masterDataAuthUser) {
+            throw new Error('Unexpected unauthenticated master_data read');
+          }
+          return {
+            empty: masterDataDocs.length === 0,
+            forEach: fn => masterDataDocs.forEach(fn)
+          };
+        }
+      })
+    },
+    initFirebase() {},
+    sanitizeHtml: s => String(s || ''),
+    extractDriveFileId: () => ''
+  };
+  mdEnv.window = mdEnv;
+  vm.createContext(mdEnv);
+  vm.runInContext(mdSrc, mdEnv, { filename: 'master-data.js' });
+
+  const mdStateOffline = await mdEnv.MasterData.load();
+  assert.strictEqual(masterDataReadsBeforeLogin, 0, 'MasterData.load() must skip Firestore read when firebaseAuth.currentUser is null');
+  assert(Array.isArray(mdStateOffline.locations) && mdStateOffline.locations.length > 0, 'MasterData must populate default locations without Firestore access');
+  assert(Array.isArray(mdStateOffline.departments) && mdStateOffline.departments.length > 0, 'MasterData must populate default departments without Firestore access');
+
+  masterDataAuthUser = { email: 'teacher@school.ac.th' };
+  masterDataDocs = [
+    { id: 'locations', data: () => ({ items: [{ name: 'อาคาร 9 ทดสอบสด' }] }) }
+  ];
+  const mdStateLive = await mdEnv.MasterData.load(true);
+  assert.strictEqual(masterDataReadsBeforeLogin, 1, 'MasterData.load(true) must query Firestore after Google Sign-In');
+  assert(mdStateLive.locations.some(item => (typeof item === 'string' ? item : item && item.name) === 'อาคาร 9 ทดสอบสด'));
+
+  // 3. Runtime test: submitRepair(), backgroundSubmitAndSync(), and promptAuthRecoveryOnSubmitError()
+  let fbUser = null;
+  let counterDocCalls = 0;
+  let simulateTicketWritePermDenied = false;
+  const savedTickets = new Map();
+  const swalCalls = [];
+  const formValues = new Map([
+    ['subject', 'แอร์ไม่เย็น'],
+    ['detail', ''],
+    ['reporter', 'ครูทดสอบ'],
+    ['department', 'กลุ่มสาระฯ วิทย์'],
+    ['repair_location', 'ห้อง 101'],
+    ['repair_inst', 'วพบ.'],
+    ['contact', '0812345678'],
+    ['incident_date', '2026-12-25T10:00']
+  ]);
+  const makeStubEl = id => ({
+    id,
+    get value() { return formValues.get(id) || ''; },
+    set value(v) { formValues.set(id, v); },
+    files: [],
+    disabled: false,
+    innerHTML: '',
+    textContent: '',
+    style: {},
+    dataset: {},
+    classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+    addEventListener() {},
+    reset() {}
+  });
+  const elCache = new Map();
+  const getEl = id => {
+    if (!elCache.has(id)) elCache.set(id, makeStubEl(id));
+    return elCache.get(id);
+  };
+
+  const mainStorage = new Map([
+    ['logged_teacher', 'ครูทดสอบ'],
+    ['logged_email', 'stale@wrong.ac.th'],
+    ['logged_role', 'Teacher']
+  ]);
+  const mainSession = new Map();
+  const mainEnv = {
+    console, Math, JSON, Array, String, Number, Boolean, Date, Set, Map, Promise, Error, RegExp, URLSearchParams, AbortController,
+    setTimeout, clearTimeout,
+    location: { origin: 'https://parinyabtc69-txohu-dzwz.github.io', hostname: 'parinyabtc69-txohu-dzwz.github.io', href: 'https://parinyabtc69-txohu-dzwz.github.io/FaCiLiTy/', pathname: '/FaCiLiTy/', search: '' },
+    navigator: { userAgent: 'Mozilla/5.0' },
+    localStorage: {
+      getItem: k => (mainStorage.has(k) ? mainStorage.get(k) : null),
+      setItem: (k, v) => mainStorage.set(k, String(v)),
+      removeItem: k => mainStorage.delete(k)
+    },
+    sessionStorage: {
+      getItem: k => (mainSession.has(k) ? mainSession.get(k) : null),
+      setItem: (k, v) => mainSession.set(k, String(v)),
+      removeItem: k => mainSession.delete(k)
+    },
+    document: {
+      readyState: 'complete',
+      body: makeStubEl('body'),
+      getElementById: id => getEl(id),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      createElement: () => makeStubEl('tmp')
+    },
+    fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ status: 'success' }), json: async () => ({ status: 'success' }) }),
+    Swal: {
+      fire: async opts => {
+        swalCalls.push(opts || {});
+        return { isConfirmed: false };
+      },
+      close() {},
+      showLoading() {}
+    },
+    google: { accounts: { id: { initialize() {}, renderButton() {} } } },
+    firebaseAuth: {
+      get currentUser() { return fbUser; },
+      onAuthStateChanged() {},
+      signOut: async () => { fbUser = null; }
+    },
+    firebase: {
+      apps: [{}],
+      initializeApp: () => ({}),
+      auth: () => mainEnv.firebaseAuth,
+      firestore: Object.assign(() => mainEnv.firestoreDb, {
+        FieldValue: { serverTimestamp: () => 'SERVER_TS' },
+        Timestamp: { fromDate: d => d }
+      })
+    },
+    firestoreDb: {
+      runTransaction: async fn => fn({
+        get: async () => ({ exists: true, data: () => ({ building_69: 4 }) }),
+        set() {},
+        update() {}
+      }),
+      collection: name => ({
+        doc: id => ({
+          get: async () => {
+            if (name === 'system_counters') counterDocCalls++;
+            return { exists: false, data: () => null };
+          },
+          set: async data => {
+            if (name === 'tickets') {
+              if (simulateTicketWritePermDenied) {
+                const err = new Error('Missing or insufficient permissions.');
+                err.code = 'permission-denied';
+                throw err;
+              }
+              savedTickets.set(id, data);
+            }
+          }
+        })
+      })
+    },
+    NotificationHub: { publish: async () => {} },
+    MasterData: { load: async () => {} },
+    openInExternalBrowser() {}
+  };
+  mainEnv.window = mainEnv;
+  mainEnv.window.location = mainEnv.location;
+  mainEnv.window.navigator = mainEnv.navigator;
+  vm.createContext(mainEnv);
+  vm.runInContext(mainSrc, mainEnv, { filename: 'main.js' });
+
+  // 3a: Empty detail blocked before Firestore
+  await mainEnv.submitRepair();
+  assert.strictEqual(swalCalls.length, 1);
+  assert.strictEqual(swalCalls[0].title, 'กรอกข้อมูลไม่ครบ');
+  assert.strictEqual(savedTickets.size, 0);
+
+  // 3b: Full fields but firebaseAuth.currentUser === null -> blocked with friendly Google re-auth prompt
+  formValues.set('detail', 'น้ำแอร์หยดลงโต๊ะครู');
+  await mainEnv.submitRepair();
+  assert.strictEqual(counterDocCalls, 0, 'Must abort before touching system_counters when Firebase Auth user is null');
+  assert.strictEqual(savedTickets.size, 0);
+  assert.strictEqual(swalCalls[swalCalls.length - 1].title, 'กรุณายืนยันตัวตน Google อีกครั้ง');
+
+  // Direct backgroundSubmitAndSync check confirms err.code === 'auth-required'
+  let directAuthErr = null;
+  try {
+    await mainEnv.backgroundSubmitAndSync({ action: 'submit_repair' }, 'building', 'S', 'D', 'R', '', 'L', '', '');
+  } catch (err) {
+    directAuthErr = err;
+  }
+  assert(directAuthErr && directAuthErr.code === 'auth-required', 'backgroundSubmitAndSync must throw code=auth-required without Firebase Auth');
+
+  // 3c: Signed-in Teacher with mismatched stale email -> reporterEmail synced from fbUser.email.toLowerCase()
+  fbUser = { email: 'Teacher.Alice@School.ac.th', displayName: 'Alice', getIdToken: async () => 'tok' };
+  await mainEnv.submitRepair();
+  assert.strictEqual(savedTickets.size, 1, 'Authenticated Teacher submission must write ticket to Firestore');
+  const [createdDoc] = Array.from(savedTickets.values());
+  assert.strictEqual(createdDoc.reporterEmail, 'teacher.alice@school.ac.th');
+  assert.strictEqual(createdDoc.type, 'building');
+  assert.strictEqual(createdDoc.status, 'รอดำเนินการ');
+  assert.strictEqual(mainStorage.get('logged_email'), 'teacher.alice@school.ac.th');
+
+  // 3d: Firestore permission-denied when signed in shows localized Thai error (never raw English only)
+  simulateTicketWritePermDenied = true;
+  formValues.set('subject', 'หลอดไฟขาด');
+  formValues.set('detail', 'ไฟหน้ากระดานดับ 2 ดวง');
+  formValues.set('reporter', 'ครูทดสอบ');
+  formValues.set('repair_location', 'ห้อง 101');
+  await mainEnv.submitRepair();
+  assert.strictEqual(swalCalls[swalCalls.length - 1].title, 'บัญชีไม่มีสิทธิ์ส่งรายการ (Permission Denied)');
+
+  console.log('PASS Teacher Repair Submission: validation, auth-required guard, reporterEmail sync, MasterData fallback, SW reload guard & rules verified');
+}
+
 (async () => {
   runStaticChecks();
   await runFirebaseAuthAndSessionTests();
@@ -1163,6 +1422,7 @@ async function runSecurityHardeningTests() {
   runCalibrationProvenanceTests();
   await runSupervisorProjectWorkflowTests();
   await runSecurityHardeningTests();
+  await runTeacherRepairSubmissionTests();
   console.log('\nALL V6 PHASE 4 REGRESSION TESTS PASSED!');
   process.exit(0);
 })().catch(err => {

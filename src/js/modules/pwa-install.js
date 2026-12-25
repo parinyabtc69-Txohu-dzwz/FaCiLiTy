@@ -250,9 +250,10 @@ window.addEventListener('DOMContentLoaded', () => {
 
 // ลงทะเบียน Service Worker พร้อมระบบตรวจจับเวอร์ชันใหม่แบบเรียลไทม์
 if ('serviceWorker' in navigator) {
+  const hadControllerAtStartup = Boolean(navigator.serviceWorker.controller);
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!refreshing) {
+    if (hadControllerAtStartup && !refreshing) {
       refreshing = true;
       console.log('[PWA] ตรวจพบเวอร์ชันใหม่ กำลังรีโหลดเพื่ออัปเดตระบบ...');
       window.location.reload();
@@ -263,7 +264,7 @@ if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
       .then(reg => {
         reg.update(); // เช็คอัปเดต Service Worker ทันที
-        console.log('[PWA] Service Worker v1.0.14 ทำงานเรียบร้อย Scope:', reg.scope);
+        console.log('[PWA] Service Worker v1.0.21 ทำงานเรียบร้อย Scope:', reg.scope);
 
         // หากมี worker ใหม่ที่รอ activation อยู่ ให้สั่ง skipWaiting
         if (reg.waiting) {

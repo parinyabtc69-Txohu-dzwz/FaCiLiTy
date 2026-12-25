@@ -12,13 +12,13 @@ service cloud.firestore {
     //   - email: string (<= 254, matches authEmail on self-create; immutable on self-update)
     //   - name: string (<= 150, optional)
     //   - role: string (required on create; enum: Admin, Supervisor, Staff, Tech, AV, Executive, Teacher; immutable for non-admins)
-    //   - status: string (required on self-create; enum: approved, success, pending, banned; immutable for non-admins)
-    //   - picture: string (<= 2000, optional URL or empty)
+    //   - status: string (required on self-create; case-insensitive enum: approved, success, pending, banned, or ''/null on legacy docs; immutable for non-admins)
+    //   - picture: string URL/''/'-' (<= 2000, optional)
     //   - phone: string (<= 50, optional)
     //   - department: string (<= 200, optional)
-    //   - createdAt: timestamp (optional, immutable on update)
-    //   - lastLogin: timestamp (optional)
-    //   - updatedAt: timestamp (optional)
+    //   - createdAt: timestamp | string | null (optional, immutable on update)
+    //   - lastLogin: timestamp | string | null (optional)
+    //   - updatedAt: timestamp | string | null (optional)
     //
     // Collection: tickets
     // Document ID: ticketId (e.g., BLD69-001, IT69-001, AV69-001, PRJ69-001)
@@ -152,7 +152,7 @@ service cloud.firestore {
     }
 
     function userRole() {
-      return (userExists() && ('role' in userData()) && userData().role is string)
+      return (userExists() && ('role' in userData()) && userData().role is string && userData().role != '')
         ? userData().role
         : 'Teacher';
     }
@@ -161,7 +161,10 @@ service cloud.firestore {
       return isSignedIn()
         && (!userExists()
           || !('status' in userData())
-          || userData().status in ['approved', 'success']);
+          || userData().status == null
+          || userData().status == ''
+          || (userData().status is string
+            && userData().status.lower() in ['approved', 'success']));
     }
 
     function isAdminOrSupervisor() {
@@ -306,13 +309,13 @@ service cloud.firestore {
         && isOptionalString(data, 'name', 150)
         && ('role' in data) && data.role is string
         && data.role in ['Admin', 'Supervisor', 'Staff', 'Tech', 'AV', 'Executive', 'Teacher']
-        && (!('status' in data) || data.status == null || (data.status is string && data.status in ['approved', 'success', 'pending', 'banned']))
-        && (!('picture' in data) || data.picture == null || (data.picture is string && data.picture.size() <= 2000 && (data.picture == '' || isValidUrl(data.picture))))
+        && (!('status' in data) || data.status == null || (data.status is string && (data.status == '' || data.status.lower() in ['approved', 'success', 'pending', 'banned'])))
+        && isOptionalUrlOrDash(data, 'picture')
         && isOptionalString(data, 'phone', 50)
         && isOptionalString(data, 'department', 200)
-        && (!('createdAt' in data) || data.createdAt is timestamp)
-        && (!('lastLogin' in data) || data.lastLogin is timestamp)
-        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+        && isOptionalTimestampOrString(data, 'createdAt')
+        && isOptionalTimestampOrString(data, 'lastLogin')
+        && isOptionalTimestampOrString(data, 'updatedAt');
     }
 
     function isValidTicket(data) {
@@ -575,7 +578,8 @@ service cloud.firestore {
           && authEmail() == email.lower()
           && request.resource.data.role == 'Teacher'
           && ('status' in request.resource.data)
-          && request.resource.data.status == 'approved'
+          && request.resource.data.status is string
+          && request.resource.data.status.lower() == 'approved'
           && (!('email' in request.resource.data)
             || (request.resource.data.email is string && request.resource.data.email.lower() == authEmail()))
         )
@@ -705,7 +709,7 @@ service cloud.firestore {
       allow read: if isApprovedUser();
 
       allow create: if isValidSystemCounter(request.resource.data) && (
-        (isApprovedUser() && counterId == 'tickets')
+        (isApprovedUser() && counterId == 'tickets' && request.resource.data.keys().size() == 1)
         || isAdminOrSupervisor()
       );
 
