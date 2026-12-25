@@ -116,17 +116,8 @@ service cloud.firestore {
         && request.auth.token.email_verified == true;
     }
 
-    function isAuthenticated() {
-      return isSignedIn();
-    }
-
     function authEmail() {
       return request.auth.token.email.lower();
-    }
-
-    function isOwner(userId) {
-      return isSignedIn()
-        && (request.auth.uid == userId || authEmail() == userId.lower());
     }
 
     function userDocPath() {
@@ -433,13 +424,6 @@ service cloud.firestore {
         && isValidTicketLegacyFields(d, k);
     }
 
-    function isValidTicket(data) {
-      let k = data.keys();
-      return hasOnlyTicketKeys(data)
-        && isValidTicketCoreFields(data, k)
-        && isValidTicketExtraFields(data, k);
-    }
-
     function canCreateTicket(d) {
       return isSignedIn() && canCreateSignedInTicket(d);
     }
@@ -654,13 +638,6 @@ service cloud.firestore {
         && (!('targetRoles' in k) || isValidList(d.get('targetRoles', []), 20));
     }
 
-    function isValidNotification(data) {
-      let k = data.keys();
-      return hasOnlyNotifKeys(data)
-        && isValidNotifCoreFields(data, k)
-        && isValidNotifTargetAndMeta(data, k);
-    }
-
     function canCreateNotification(d) {
       return isSignedIn() && canCreateSignedInNotification(d);
     }
@@ -726,7 +703,7 @@ service cloud.firestore {
         && data.role in ['Admin', 'Supervisor', 'Staff', 'Tech', 'AV', 'Executive', 'Teacher']
         && isOptionalString(data, 'userName', 200)
         && isOptionalString(data, 'platform', 50)
-        && isOptionalBool(data, 'isStandalone')
+        && (!('isStandalone' in data) || isBoolOrNull(data.isStandalone))
         && isOptionalString(data, 'userAgent', 600)
         && (!('updatedAt' in data) || data.updatedAt is timestamp)
         && isOptionalNumber(data, 'updatedAtMs');

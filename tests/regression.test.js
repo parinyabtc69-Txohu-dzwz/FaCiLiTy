@@ -1181,8 +1181,10 @@ async function runTeacherRepairSubmissionTests() {
   assert(
     rulesSrc.includes("allow create: if canCreateTicket(request.resource.data);") &&
       rulesSrc.includes("isValidTicketCreateCore(d)") &&
-      !rulesSrc.includes('function validStringLength'),
-    'firestore.rules must use lean single-lookup ticket validators to avoid Firestore 1000-expression limit'
+      !rulesSrc.includes('function validStringLength') &&
+      !rulesSrc.includes('isOptionalBool') &&
+      rulesSrc.includes('isBoolOrNull(data.isStandalone)'),
+    'firestore.rules must use lean single-lookup ticket validators and defined bool helper to avoid 1000-expression limit'
   );
   assert(
     rulesSrc.includes("counterId == 'tickets' && request.resource.data.keys().size() == 1"),
