@@ -2073,6 +2073,7 @@ const NotificationHub = (function () {
 
           snap.docChanges().forEach(change => {
             if (change.type === 'added') {
+              if (change.doc && change.doc.metadata && change.doc.metadata.hasPendingWrites) return;
               const ticket = change.doc.data() || {};
               const ticketId = normalizeTicketId(ticket.ticketId || change.doc.id);
               if (!ticketId || knownDocIds.has('ticket_' + ticketId)) return;

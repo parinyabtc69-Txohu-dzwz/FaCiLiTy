@@ -19,6 +19,7 @@ service cloud.firestore {
     //   - createdAt: timestamp | string | null (optional, immutable on update)
     //   - lastLogin: timestamp | string | null (optional)
     //   - updatedAt: timestamp | string | null (optional)
+    //   - migratedAt: timestamp | string | null (optional, immutable on update)
     //
     // Collection: tickets
     // Document ID: ticketId (e.g., BLD69-001, IT69-001, AV69-001, PRJ69-001)
@@ -111,8 +112,7 @@ service cloud.firestore {
 
     function isSignedIn() {
       return request.auth != null
-        && request.auth.token.email != null
-        && request.auth.token.email is string
+        && request.auth.token.get('email', null) is string
         && request.auth.token.email_verified == true;
     }
 
@@ -129,89 +129,76 @@ service cloud.firestore {
         && (request.auth.uid == userId || authEmail() == userId.lower());
     }
 
-    function uidUnchanged() {
-      return !('uid' in request.resource.data)
-        || request.resource.data.uid == request.auth.uid;
-    }
-
-    function uidNotModified() {
-      return !('uid' in request.resource.data)
-        || (('uid' in resource.data) && request.resource.data.uid == resource.data.uid);
-    }
-
     function userDocPath() {
-      return /databases/$(database)/documents/users/$(authEmail());
+      return /databases/$(database)/documents/users/$(request.auth.token.email.lower());
     }
 
-    function userExists() {
-      return exists(userDocPath());
+    function isUserDocApproved(d) {
+      let s = d.get('status', '');
+      return s == null || s == '' || (s is string && s.lower() in ['approved', 'success']);
     }
 
-    function userData() {
-      return get(userDocPath()).data;
+    function isApprovedRoleDoc(d, roles) {
+      let r = d.get('role', 'Teacher');
+      return isUserDocApproved(d) && r is string && (r in roles);
     }
 
-    function userRole() {
-      return (userExists() && ('role' in userData()) && userData().role is string && userData().role != '')
-        ? userData().role
-        : 'Teacher';
+    function isSignedInApprovedUser() {
+      let p = userDocPath();
+      return !exists(p) || isUserDocApproved(get(p).data);
     }
 
     function isApprovedUser() {
-      return isSignedIn()
-        && (!userExists()
-          || !('status' in userData())
-          || userData().status == null
-          || userData().status == ''
-          || (userData().status is string
-            && userData().status.lower() in ['approved', 'success']));
+      return isSignedIn() && isSignedInApprovedUser();
+    }
+
+    function isSignedInUserRole() {
+      let p = userDocPath();
+      let r = exists(p) ? get(p).data.get('role', 'Teacher') : 'Teacher';
+      return (r is string && r != '') ? r : 'Teacher';
+    }
+
+    function userRole() {
+      return isSignedIn() ? isSignedInUserRole() : 'Teacher';
+    }
+
+    function isSignedInUserInRoles(roles) {
+      let p = userDocPath();
+      return exists(p) && isApprovedRoleDoc(get(p).data, roles);
+    }
+
+    function isUserInRoles(roles) {
+      return isSignedIn() && isSignedInUserInRoles(roles);
     }
 
     function isAdminOrSupervisor() {
-      return isApprovedUser() && userRole() in ['Admin', 'Supervisor'];
+      return isUserInRoles(['Admin', 'Supervisor']);
     }
 
     function isMasterDataManager() {
-      return isApprovedUser() && userRole() in ['Admin', 'Supervisor', 'Staff', 'AV'];
+      return isUserInRoles(['Admin', 'Supervisor', 'Staff', 'AV']);
     }
 
     function isDocManager() {
-      return isApprovedUser() && userRole() in ['Admin', 'Supervisor', 'Executive', 'Staff'];
+      return isUserInRoles(['Admin', 'Supervisor', 'Executive', 'Staff']);
     }
 
     function isStaffOrAbove() {
-      return isApprovedUser()
-        && userRole() in ['Admin', 'Supervisor', 'Staff', 'Tech', 'AV', 'Executive'];
+      return isUserInRoles(['Admin', 'Supervisor', 'Staff', 'Tech', 'AV', 'Executive']);
+    }
+
+    function isEmailMatch(val) {
+      return val is string && val.lower() == authEmail();
     }
 
     function isTicketReporter() {
       return isApprovedUser()
-        && ('reporterEmail' in resource.data)
-        && resource.data.reporterEmail is string
-        && resource.data.reporterEmail.lower() == authEmail();
-    }
-
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
-    }
-
-    function hasOnlyAllowedFields(fields) {
-      return request.resource.data.keys().hasOnly(fields);
-    }
-
-    function areImmutableFieldsUnchanged(fields) {
-      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
-    }
-
-    function validStringLength(field, minLen, maxLen) {
-      return request.resource.data[field] is string
-        && request.resource.data[field].size() >= minLen
-        && request.resource.data[field].size() <= maxLen;
+        && resource != null
+        && isEmailMatch(resource.data.get('reporterEmail', ''));
     }
 
     function isValidUrl(url) {
-      return url is string
-        && (url.matches("^https://.*") || url.matches("^http://.*"));
+      return url is string && url.matches("^https?://.*");
     }
 
     function isValidEmail(email) {
@@ -223,78 +210,72 @@ service cloud.firestore {
       return listVal is list && listVal.size() <= maxSize;
     }
 
+    function isNonEmptyStrLen(v, maxLen) {
+      return v is string && v.size() > 0 && v.size() <= maxLen;
+    }
+
+    function isIdStr(v, maxLen) {
+      return v == null || (v is string && v.size() <= maxLen && !v.matches('.*[/].*'));
+    }
+
+    function isStrLen(v, maxLen) {
+      return v == null || (v is string && v.size() <= maxLen);
+    }
+
     function isOptionalString(data, field, maxLen) {
-      return !(field in data)
-        || data[field] == null
-        || (data[field] is string && data[field].size() <= maxLen);
+      return !(field in data) || isStrLen(data[field], maxLen);
+    }
+
+    function isTimeOrStr(v) {
+      return v == null || v is timestamp || (v is string && v.size() <= 100);
     }
 
     function isOptionalTimestampOrString(data, field) {
-      return !(field in data)
-        || data[field] == null
-        || data[field] is timestamp
-        || (data[field] is string && data[field].size() <= 100);
+      return !(field in data) || isTimeOrStr(data[field]);
+    }
+
+    function isUrlDashOrEmpty(v) {
+      return v == null || (v is string && v.size() <= 2000 && (v == '' || v == '-' || v.matches("^https?://.*")));
     }
 
     function isOptionalUrlOrDash(data, field) {
-      return !(field in data)
-        || data[field] == null
-        || (
-          data[field] is string
-          && data[field].size() <= 2000
-          && (data[field] == '' || data[field] == '-' || isValidUrl(data[field]))
-        );
+      return !(field in data) || isUrlDashOrEmpty(data[field]);
+    }
+
+    function isNumOrNull(v) {
+      return v == null || v is int || v is float;
     }
 
     function isOptionalNumber(data, field) {
-      return !(field in data)
-        || data[field] == null
-        || data[field] is int
-        || data[field] is float;
+      return !(field in data) || isNumOrNull(data[field]);
     }
 
-    function isOptionalBool(data, field) {
-      return !(field in data)
-        || data[field] == null
-        || data[field] is bool;
+    function isBoolOrNull(v) {
+      return v == null || v is bool;
     }
 
-    function isOptionalCostValue(data, field) {
-      return !(field in data)
-        || data[field] == null
-        || (data[field] is string && data[field].size() <= 100)
-        || data[field] is int
-        || data[field] is float;
+    function isCostOrNull(v) {
+      return v == null || (v is string && v.size() <= 100) || v is int || v is float;
+    }
+
+    function isRatingOrNull(v) {
+      return v == null || ((v is int || v is float) && v >= 0 && v <= 5);
     }
 
     function chatRoomTicketOwnedByCaller(roomId, ticketId) {
       let ticketPath = /databases/$(database)/documents/tickets/$(ticketId);
+      let td = exists(ticketPath) ? get(ticketPath).data : {};
       return exists(ticketPath)
-        && ('reporterEmail' in get(ticketPath).data)
-        && get(ticketPath).data.reporterEmail is string
-        && get(ticketPath).data.reporterEmail.lower() == authEmail()
-        && (
-          (('chatId' in get(ticketPath).data) && get(ticketPath).data.chatId == roomId)
-          || ticketId == roomId
-        );
+        && isEmailMatch(td.get('reporterEmail', ''))
+        && (td.get('chatId', '') == roomId || ticketId == roomId);
     }
 
     function isChatRoomOwner(roomId) {
       let chatPath = /databases/$(database)/documents/chats/$(roomId);
       let legacyTicketPath = /databases/$(database)/documents/tickets/$(roomId);
       return isApprovedUser() && (
-        (
-          exists(chatPath)
-          && ('reporterEmail' in get(chatPath).data)
-          && get(chatPath).data.reporterEmail is string
-          && get(chatPath).data.reporterEmail.lower() == authEmail()
-        )
-        || (
-          exists(legacyTicketPath)
-          && ('reporterEmail' in get(legacyTicketPath).data)
-          && get(legacyTicketPath).data.reporterEmail is string
-          && get(legacyTicketPath).data.reporterEmail.lower() == authEmail()
-        )
+        (exists(chatPath) && isEmailMatch(get(chatPath).data.get('reporterEmail', '')))
+        || (exists(legacyTicketPath) && isEmailMatch(get(legacyTicketPath).data.get('reporterEmail', '')))
       );
     }
 
@@ -303,7 +284,7 @@ service cloud.firestore {
     function isValidUser(data) {
       return data.keys().hasOnly([
           'email', 'name', 'role', 'status', 'picture',
-          'phone', 'department', 'createdAt', 'lastLogin', 'updatedAt'
+          'phone', 'department', 'createdAt', 'lastLogin', 'updatedAt', 'migratedAt'
         ])
         && (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254 && (data.email == '' || isValidEmail(data.email))))
         && isOptionalString(data, 'name', 150)
@@ -315,11 +296,121 @@ service cloud.firestore {
         && isOptionalString(data, 'department', 200)
         && isOptionalTimestampOrString(data, 'createdAt')
         && isOptionalTimestampOrString(data, 'lastLogin')
-        && isOptionalTimestampOrString(data, 'updatedAt');
+        && isOptionalTimestampOrString(data, 'updatedAt')
+        && isOptionalTimestampOrString(data, 'migratedAt');
     }
 
-    function isValidTicket(data) {
-      return data.keys().hasOnly([
+    function isValidTicketCreateCore(d) {
+      return isIdStr(d.get('ticketId', null), 100)
+        && isIdStr(d.get('chatId', null), 150)
+        && isStrLen(d.get('subject', null), 500)
+        && isStrLen(d.get('detail', null), 10000)
+        && isStrLen(d.get('reporterName', null), 200)
+        && isStrLen(d.get('dept', null), 300)
+        && isStrLen(d.get('location', null), 500)
+        && isStrLen(d.get('contact', null), 300)
+        && isStrLen(d.get('urgency', null), 150)
+        && isTimeOrStr(d.get('incidentDate', null))
+        && isTimeOrStr(d.get('createdAt', null))
+        && isTimeOrStr(d.get('updatedAt', null));
+    }
+
+    function isValidTicketCoreFields(d, k) {
+      return (!('ticketId' in k) || isIdStr(d.get('ticketId', null), 100))
+        && (!('chatId' in k) || isIdStr(d.get('chatId', null), 150))
+        && (!('type' in k) || isStrLen(d.get('type', null), 50))
+        && (!('subject' in k) || isStrLen(d.get('subject', null), 500))
+        && (!('detail' in k) || isStrLen(d.get('detail', null), 10000))
+        && (!('reporterName' in k) || isStrLen(d.get('reporterName', null), 200))
+        && (!('reporterEmail' in k) || isStrLen(d.get('reporterEmail', null), 254))
+        && (!('dept' in k) || isStrLen(d.get('dept', null), 300))
+        && (!('location' in k) || isStrLen(d.get('location', null), 500))
+        && (!('contact' in k) || isStrLen(d.get('contact', null), 300))
+        && (!('urgency' in k) || isStrLen(d.get('urgency', null), 150))
+        && (!('status' in k) || isStrLen(d.get('status', null), 150))
+        && (!('incidentDate' in k) || isTimeOrStr(d.get('incidentDate', null)))
+        && (!('createdAt' in k) || isTimeOrStr(d.get('createdAt', null)))
+        && (!('updatedAt' in k) || isTimeOrStr(d.get('updatedAt', null)));
+    }
+
+    function isValidTicketTechFields(d, k) {
+      return !k.hasAny(['techName', 'tech', 'technician', 'techEmail', 'techPhone', 'techRole', 'techSkills', 'assignedAt'])
+        || (
+          (!('techName' in k) || isStrLen(d.get('techName', null), 250))
+          && (!('tech' in k) || isStrLen(d.get('tech', null), 250))
+          && (!('technician' in k) || isStrLen(d.get('technician', null), 250))
+          && (!('techEmail' in k) || isStrLen(d.get('techEmail', null), 254))
+          && (!('techPhone' in k) || isStrLen(d.get('techPhone', null), 250))
+          && (!('techRole' in k) || isStrLen(d.get('techRole', null), 250))
+          && (!('techSkills' in k) || isStrLen(d.get('techSkills', null), 1000))
+          && (!('assignedAt' in k) || isTimeOrStr(d.get('assignedAt', null)))
+        );
+    }
+
+    function isValidTicketUrlAndDriveFields(d, k) {
+      return !k.hasAny(['fileUrl', 'imageUrl', 'image', 'file', 'proofUrl', 'proof', 'receiptUrl', 'document', 'driveFileId', 'proofDriveFileId', 'receiptDriveFileId'])
+        || (
+          (!('fileUrl' in k) || isUrlDashOrEmpty(d.get('fileUrl', null)))
+          && (!('imageUrl' in k) || isUrlDashOrEmpty(d.get('imageUrl', null)))
+          && (!('image' in k) || isUrlDashOrEmpty(d.get('image', null)))
+          && (!('file' in k) || isUrlDashOrEmpty(d.get('file', null)))
+          && (!('proofUrl' in k) || isUrlDashOrEmpty(d.get('proofUrl', null)))
+          && (!('proof' in k) || isUrlDashOrEmpty(d.get('proof', null)))
+          && (!('receiptUrl' in k) || isUrlDashOrEmpty(d.get('receiptUrl', null)))
+          && (!('document' in k) || isUrlDashOrEmpty(d.get('document', null)))
+          && (!('driveFileId' in k) || isStrLen(d.get('driveFileId', null), 250))
+          && (!('proofDriveFileId' in k) || isStrLen(d.get('proofDriveFileId', null), 250))
+          && (!('receiptDriveFileId' in k) || isStrLen(d.get('receiptDriveFileId', null), 250))
+        );
+    }
+
+    function isValidTicketNoteAndRatingFields(d, k) {
+      return !k.hasAny(['fixDetail', 'snoozeNote', 'approvalNote', 'ratingComment', 'rating', 'ratedBy', 'ratedAt'])
+        || (
+          (!('fixDetail' in k) || isStrLen(d.get('fixDetail', null), 10000))
+          && (!('snoozeNote' in k) || isStrLen(d.get('snoozeNote', null), 1000))
+          && (!('approvalNote' in k) || isStrLen(d.get('approvalNote', null), 5000))
+          && (!('ratingComment' in k) || isStrLen(d.get('ratingComment', null), 5000))
+          && (!('rating' in k) || isRatingOrNull(d.get('rating', null)))
+          && (!('ratedBy' in k) || isStrLen(d.get('ratedBy', null), 254))
+          && (!('ratedAt' in k) || isTimeOrStr(d.get('ratedAt', null)))
+        );
+    }
+
+    function isValidTicketAdminFields(d, k) {
+      return !k.hasAny(['approvedBy', 'rejectedBy', 'closedBy', 'approvedAt', 'closedAt', 'lastPingedAt', 'cost', 'allocatedBudget', 'budget', 'estimatedBudget', 'isArchived', 'archived', 'isMigrated', 'originalIndex'])
+        || (
+          (!('approvedBy' in k) || isStrLen(d.get('approvedBy', null), 250))
+          && (!('rejectedBy' in k) || isStrLen(d.get('rejectedBy', null), 250))
+          && (!('closedBy' in k) || isStrLen(d.get('closedBy', null), 250))
+          && (!('approvedAt' in k) || isTimeOrStr(d.get('approvedAt', null)))
+          && (!('closedAt' in k) || isTimeOrStr(d.get('closedAt', null)))
+          && (!('lastPingedAt' in k) || isTimeOrStr(d.get('lastPingedAt', null)))
+          && (!('cost' in k) || isCostOrNull(d.get('cost', null)))
+          && (!('allocatedBudget' in k) || isCostOrNull(d.get('allocatedBudget', null)))
+          && (!('budget' in k) || isCostOrNull(d.get('budget', null)))
+          && (!('estimatedBudget' in k) || isCostOrNull(d.get('estimatedBudget', null)))
+          && (!('isArchived' in k) || isBoolOrNull(d.get('isArchived', null)))
+          && (!('archived' in k) || isBoolOrNull(d.get('archived', null)))
+          && (!('isMigrated' in k) || isBoolOrNull(d.get('isMigrated', null)))
+          && (!('originalIndex' in k) || isNumOrNull(d.get('originalIndex', null)))
+        );
+    }
+
+    function isValidTicketLegacyFields(d, k) {
+      return !k.hasAny(['title', 'reporter', 'proposer', 'borrower', 'email', 'category'])
+        || (
+          (!('title' in k) || isStrLen(d.get('title', null), 500))
+          && (!('reporter' in k) || isStrLen(d.get('reporter', null), 200))
+          && (!('proposer' in k) || isStrLen(d.get('proposer', null), 200))
+          && (!('borrower' in k) || isStrLen(d.get('borrower', null), 200))
+          && (!('email' in k) || isStrLen(d.get('email', null), 254))
+          && (!('category' in k) || isStrLen(d.get('category', null), 300))
+        );
+    }
+
+    function hasOnlyTicketKeys(d) {
+      return d.keys().hasOnly([
           'ticketId', 'chatId', 'type', 'subject', 'title', 'detail',
           'reporterName', 'reporter', 'reporterEmail', 'email', 'dept', 'location',
           'contact', 'incidentDate', 'urgency', 'status', 'createdAt', 'updatedAt',
@@ -331,70 +422,83 @@ service cloud.firestore {
           'snoozeNote', 'lastPingedAt', 'approvedBy', 'approvedAt', 'approvalNote',
           'allocatedBudget', 'budget', 'estimatedBudget', 'rejectedBy', 'closedBy', 'closedAt',
           'originalIndex', 'isMigrated', 'category', 'proposer', 'borrower'
-        ])
-        && isOptionalString(data, 'ticketId', 100)
-        && (!('ticketId' in data) || data.ticketId == null || !data.ticketId.matches('.*[/].*'))
-        && isOptionalString(data, 'chatId', 150)
-        && (!('chatId' in data) || data.chatId == null || !data.chatId.matches('.*[/].*'))
-        && isOptionalString(data, 'type', 50)
-        && isOptionalString(data, 'subject', 500)
-        && isOptionalString(data, 'title', 500)
-        && isOptionalString(data, 'detail', 10000)
-        && isOptionalString(data, 'fixDetail', 10000)
-        && isOptionalString(data, 'reporterName', 200)
-        && isOptionalString(data, 'reporter', 200)
-        && isOptionalString(data, 'proposer', 200)
-        && isOptionalString(data, 'borrower', 200)
-        && isOptionalString(data, 'reporterEmail', 254)
-        && isOptionalString(data, 'email', 254)
-        && isOptionalString(data, 'techEmail', 254)
-        && isOptionalString(data, 'ratedBy', 254)
-        && isOptionalString(data, 'dept', 300)
-        && isOptionalString(data, 'contact', 300)
-        && isOptionalString(data, 'category', 300)
-        && isOptionalString(data, 'location', 500)
-        && isOptionalString(data, 'urgency', 150)
-        && isOptionalString(data, 'status', 150)
-        && isOptionalUrlOrDash(data, 'fileUrl')
-        && isOptionalUrlOrDash(data, 'imageUrl')
-        && isOptionalUrlOrDash(data, 'image')
-        && isOptionalUrlOrDash(data, 'file')
-        && isOptionalUrlOrDash(data, 'proofUrl')
-        && isOptionalUrlOrDash(data, 'proof')
-        && isOptionalUrlOrDash(data, 'receiptUrl')
-        && isOptionalUrlOrDash(data, 'document')
-        && isOptionalString(data, 'driveFileId', 250)
-        && isOptionalString(data, 'proofDriveFileId', 250)
-        && isOptionalString(data, 'receiptDriveFileId', 250)
-        && isOptionalString(data, 'techName', 250)
-        && isOptionalString(data, 'tech', 250)
-        && isOptionalString(data, 'technician', 250)
-        && isOptionalString(data, 'techPhone', 250)
-        && isOptionalString(data, 'techRole', 250)
-        && isOptionalString(data, 'approvedBy', 250)
-        && isOptionalString(data, 'rejectedBy', 250)
-        && isOptionalString(data, 'closedBy', 250)
-        && isOptionalString(data, 'techSkills', 1000)
-        && isOptionalString(data, 'snoozeNote', 1000)
-        && isOptionalString(data, 'approvalNote', 5000)
-        && isOptionalString(data, 'ratingComment', 5000)
-        && isOptionalCostValue(data, 'cost')
-        && isOptionalCostValue(data, 'allocatedBudget')
-        && isOptionalCostValue(data, 'budget')
-        && isOptionalCostValue(data, 'estimatedBudget')
-        && (!('rating' in data) || data.rating == null || ((data.rating is int || data.rating is float) && data.rating >= 0 && data.rating <= 5))
-        && isOptionalBool(data, 'isArchived')
-        && isOptionalBool(data, 'archived')
-        && isOptionalBool(data, 'isMigrated')
-        && isOptionalNumber(data, 'originalIndex')
-        && isOptionalTimestampOrString(data, 'incidentDate')
-        && isOptionalTimestampOrString(data, 'createdAt')
-        && isOptionalTimestampOrString(data, 'updatedAt')
-        && isOptionalTimestampOrString(data, 'assignedAt')
-        && isOptionalTimestampOrString(data, 'approvedAt')
-        && isOptionalTimestampOrString(data, 'closedAt')
-        && isOptionalTimestampOrString(data, 'lastPingedAt')
-        && isOptionalTimestampOrString(data, 'ratedAt');
+        ]);
+    }
+
+    function isValidTicketExtraFields(d, k) {
+      return isValidTicketTechFields(d, k)
+        && isValidTicketUrlAndDriveFields(d, k)
+        && isValidTicketNoteAndRatingFields(d, k)
+        && isValidTicketAdminFields(d, k)
+        && isValidTicketLegacyFields(d, k);
+    }
+
+    function isValidTicket(data) {
+      let k = data.keys();
+      return hasOnlyTicketKeys(data)
+        && isValidTicketCoreFields(data, k)
+        && isValidTicketExtraFields(data, k);
+    }
+
+    function canCreateTicket(d) {
+      return isSignedIn() && canCreateSignedInTicket(d);
+    }
+
+    function canCreateSignedInTicket(d) {
+      let p = userDocPath();
+      let ex = exists(p);
+      let u = ex ? get(p).data : {};
+      let k = d.keys();
+      return (!ex || isUserDocApproved(u))
+        && hasOnlyTicketKeys(d)
+        && isValidTicketCreateCore(d)
+        && isValidTicketExtraFields(d, k)
+        && (
+          (
+            ex && (u.get('role', '') in ['Admin', 'Supervisor', 'Staff', 'Tech', 'AV', 'Executive'])
+            && isStrLen(d.get('type', null), 50)
+            && isStrLen(d.get('status', null), 150)
+            && isStrLen(d.get('reporterEmail', null), 254)
+          )
+          || (
+            isNonEmptyStrLen(d.get('ticketId', ''), 100)
+            && d.get('type', '') in ['building', 'it', 'av', 'project']
+            && isNonEmptyStrLen(d.get('subject', ''), 500)
+            && d.get('status', '') in ['รอดำเนินการ', 'รอพิจารณาอนุมัติ', 'จัดเตรียมแล้ว']
+            && isEmailMatch(d.get('reporterEmail', ''))
+            && !k.hasAny(['approvedBy', 'rejectedBy', 'closedBy', 'techName', 'techEmail', 'allocatedBudget', 'rating', 'isArchived'])
+          )
+        );
+    }
+
+    function canUpdateTicket(d, res) {
+      return isSignedIn() && canUpdateSignedInTicket(d, res);
+    }
+
+    function canUpdateSignedInTicket(d, res) {
+      let p = userDocPath();
+      let ex = exists(p);
+      let u = ex ? get(p).data : {};
+      return (!ex || isUserDocApproved(u)) && validateAndAuthorizeTicketUpdate(d, res, ex, u);
+    }
+
+    function validateAndAuthorizeTicketUpdate(d, res, ex, u) {
+      let diff = d.diff(res);
+      let k = diff.affectedKeys();
+      let isStaff = ex && (u.get('role', '') in ['Admin', 'Supervisor', 'Staff', 'Tech', 'AV', 'Executive']);
+      return hasOnlyTicketKeys(d)
+        && !diff.removedKeys().hasAny(['ticketId', 'type', 'subject', 'status', 'reporterEmail', 'createdAt'])
+        && isValidTicketCoreFields(d, k)
+        && isValidTicketExtraFields(d, k)
+        && (
+          (isStaff && (!('createdAt' in res) || d.get('createdAt', null) == res.createdAt))
+          || (
+            isEmailMatch(res.get('reporterEmail', ''))
+            && k.hasOnly(['rating', 'ratingComment', 'ratedBy', 'ratedAt', 'updatedAt', 'chatId', 'fileUrl', 'image', 'driveFileId', 'document'])
+            && (!('chatId' in res) || res.chatId == null || res.chatId == '' || d.get('chatId', null) == res.chatId)
+            && (!k.hasAny(['rating']) || ((d.get('rating', -1) is int || d.get('rating', -1) is float) && d.get('rating', -1) >= 1 && d.get('rating', -1) <= 5))
+          )
+        );
     }
 
     function isValidChatRoom(data) {
@@ -500,46 +604,108 @@ service cloud.firestore {
         && isOptionalNumber(data, 'rowIndex');
     }
 
-    function isValidNotification(data) {
-      return data.keys().hasOnly([
+    function hasOnlyNotifKeys(d) {
+      return d.keys().hasOnly([
           'id', 'senderSessionId', 'clientTimestamp', 'createdAtMs', 'createdAt',
           'ticketId', 'taskType', 'ticketType', 'category', 'title', 'body', 'subject',
           'reporterName', 'senderName', 'ticketReporterName', 'reporterEmail',
           'targetRoles', 'targetRoleLabel', 'targetTechnician', 'targetTechEmail',
           'technicianEmail', 'targetEmail', 'targetUserEmail', 'priority',
           'location', 'isTest', 'notifKind', 'readBy'
-        ])
-        && ('title' in data)
-        && data.title is string
-        && data.title.size() > 0
-        && data.title.size() <= 500
-        && isOptionalString(data, 'id', 150)
-        && isOptionalString(data, 'senderSessionId', 150)
-        && isOptionalString(data, 'ticketId', 150)
-        && isOptionalString(data, 'taskType', 150)
-        && isOptionalString(data, 'ticketType', 150)
-        && isOptionalString(data, 'category', 150)
-        && isOptionalString(data, 'priority', 150)
-        && isOptionalString(data, 'notifKind', 150)
-        && isOptionalString(data, 'subject', 500)
-        && isOptionalString(data, 'targetRoleLabel', 500)
-        && isOptionalString(data, 'location', 500)
-        && isOptionalString(data, 'body', 2000)
-        && isOptionalString(data, 'reporterName', 200)
-        && isOptionalString(data, 'senderName', 200)
-        && isOptionalString(data, 'ticketReporterName', 200)
-        && isOptionalString(data, 'targetTechnician', 200)
-        && isOptionalString(data, 'reporterEmail', 254)
-        && isOptionalString(data, 'targetTechEmail', 254)
-        && isOptionalString(data, 'technicianEmail', 254)
-        && isOptionalString(data, 'targetEmail', 254)
-        && isOptionalString(data, 'targetUserEmail', 254)
-        && isOptionalNumber(data, 'clientTimestamp')
-        && isOptionalNumber(data, 'createdAtMs')
-        && (!('createdAt' in data) || data.createdAt is timestamp)
-        && (!('isTest' in data) || data.isTest is bool)
-        && (!('targetRoles' in data) || isValidList(data.targetRoles, 20))
-        && (!('readBy' in data) || isValidList(data.readBy, 500));
+        ]);
+    }
+
+    function isValidNotifTargetAndMeta(d, k) {
+      return (
+        !k.hasAny(['ticketType', 'notifKind', 'subject', 'targetRoleLabel', 'senderName', 'ticketReporterName', 'targetTechnician', 'targetTechEmail', 'technicianEmail', 'targetEmail', 'targetUserEmail', 'isTest', 'readBy'])
+        || (
+          (!('ticketType' in k) || isStrLen(d.get('ticketType', null), 150))
+          && (!('notifKind' in k) || isStrLen(d.get('notifKind', null), 150))
+          && (!('subject' in k) || isStrLen(d.get('subject', null), 500))
+          && (!('targetRoleLabel' in k) || isStrLen(d.get('targetRoleLabel', null), 500))
+          && (!('senderName' in k) || isStrLen(d.get('senderName', null), 200))
+          && (!('ticketReporterName' in k) || isStrLen(d.get('ticketReporterName', null), 200))
+          && (!('targetTechnician' in k) || isStrLen(d.get('targetTechnician', null), 200))
+          && (!('targetTechEmail' in k) || isStrLen(d.get('targetTechEmail', null), 254))
+          && (!('technicianEmail' in k) || isStrLen(d.get('technicianEmail', null), 254))
+          && (!('targetEmail' in k) || isStrLen(d.get('targetEmail', null), 254))
+          && (!('targetUserEmail' in k) || isStrLen(d.get('targetUserEmail', null), 254))
+          && (!('isTest' in k) || d.get('isTest', false) is bool)
+          && (!('readBy' in k) || isValidList(d.get('readBy', []), 500))
+        )
+      );
+    }
+
+    function isValidNotifCoreFields(d, k) {
+      return isNonEmptyStrLen(d.get('title', ''), 500)
+        && (!('id' in k) || isStrLen(d.get('id', null), 150))
+        && (!('senderSessionId' in k) || isStrLen(d.get('senderSessionId', null), 150))
+        && (!('ticketId' in k) || isStrLen(d.get('ticketId', null), 150))
+        && (!('taskType' in k) || isStrLen(d.get('taskType', null), 150))
+        && (!('category' in k) || isStrLen(d.get('category', null), 150))
+        && (!('priority' in k) || isStrLen(d.get('priority', null), 150))
+        && (!('location' in k) || isStrLen(d.get('location', null), 500))
+        && (!('body' in k) || isStrLen(d.get('body', null), 2000))
+        && (!('reporterName' in k) || isStrLen(d.get('reporterName', null), 200))
+        && (!('reporterEmail' in k) || isStrLen(d.get('reporterEmail', null), 254))
+        && (!('clientTimestamp' in k) || isNumOrNull(d.get('clientTimestamp', null)))
+        && (!('createdAtMs' in k) || isNumOrNull(d.get('createdAtMs', null)))
+        && (!('createdAt' in k) || d.get('createdAt', null) is timestamp)
+        && (!('targetRoles' in k) || isValidList(d.get('targetRoles', []), 20));
+    }
+
+    function isValidNotification(data) {
+      let k = data.keys();
+      return hasOnlyNotifKeys(data)
+        && isValidNotifCoreFields(data, k)
+        && isValidNotifTargetAndMeta(data, k);
+    }
+
+    function canCreateNotification(d) {
+      return isSignedIn() && canCreateSignedInNotification(d);
+    }
+
+    function canCreateSignedInNotification(d) {
+      let p = userDocPath();
+      let ex = exists(p);
+      let u = ex ? get(p).data : {};
+      let k = d.keys();
+      return (!ex || isUserDocApproved(u))
+        && hasOnlyNotifKeys(d)
+        && isValidNotifCoreFields(d, k)
+        && isValidNotifTargetAndMeta(d, k)
+        && (
+          (ex && (u.get('role', '') in ['Admin', 'Supervisor', 'Staff', 'Tech', 'AV', 'Executive']))
+          || (
+            isEmailMatch(d.get('reporterEmail', ''))
+            && d.get('isTest', false) == false
+          )
+        );
+    }
+
+    function canUpdateNotification(d, res) {
+      return isSignedIn() && canUpdateSignedInNotification(d, res);
+    }
+
+    function canUpdateSignedInNotification(d, res) {
+      let p = userDocPath();
+      let ex = exists(p);
+      let u = ex ? get(p).data : {};
+      return ex && isUserDocApproved(u) && validateAndAuthorizeNotifUpdate(d, res, u);
+    }
+
+    function validateAndAuthorizeNotifUpdate(d, res, u) {
+      let diff = d.diff(res);
+      let k = diff.affectedKeys();
+      let role = u.get('role', '');
+      return hasOnlyNotifKeys(d)
+        && !k.hasAny(['id', 'senderSessionId', 'createdAt', 'createdAtMs', 'clientTimestamp', 'ticketId', 'reporterEmail'])
+        && isValidNotifCoreFields(d, k)
+        && isValidNotifTargetAndMeta(d, k)
+        && (
+          (role in ['Admin', 'Supervisor'])
+          || ((role in ['Staff', 'Tech', 'AV', 'Executive']) && k.hasOnly(['readBy']))
+        );
     }
 
     function isValidFcmToken(data) {
@@ -566,35 +732,50 @@ service cloud.firestore {
         && isOptionalNumber(data, 'updatedAtMs');
     }
 
+    function canCreateUser(email, d) {
+      return isSignedIn()
+        && isValidUser(d)
+        && (
+          (
+            authEmail() == email.lower()
+            && d.role == 'Teacher'
+            && d.get('status', '') is string
+            && d.get('status', '').lower() == 'approved'
+            && (!('email' in d) || isEmailMatch(d.email))
+          )
+          || isSignedInUserInRoles(['Admin', 'Supervisor'])
+        );
+    }
+
+    function canUpdateUser(email, d, res) {
+      return isSignedIn() && canUpdateSignedInUser(email, d, res);
+    }
+
+    function canUpdateSignedInUser(email, d, res) {
+      let p = userDocPath();
+      let ex = exists(p);
+      let u = ex ? get(p).data : {};
+      return (!ex || isUserDocApproved(u))
+        && isValidUser(d)
+        && (
+          (
+            authEmail() == email.lower()
+            && !d.diff(res).affectedKeys().hasAny(['role', 'status', 'email', 'createdAt', 'migratedAt'])
+          )
+          || (ex && (u.get('role', '') in ['Admin', 'Supervisor']))
+        );
+    }
+
     // ── 1. ทะเบียนผู้ใช้และสิทธิ์ (Users & RBAC) ──────────────────
     match /users/{email} {
       allow get: if isSignedIn() && (authEmail() == email.lower() || isStaffOrAbove());
       allow list: if isStaffOrAbove();
 
       // ผู้ใช้ใหม่สร้างบัญชีตนเองได้เฉพาะ Role = Teacher เท่านั้น (ป้องกัน self-promotion)
-      allow create: if isValidUser(request.resource.data) && (
-        (
-          isSignedIn()
-          && authEmail() == email.lower()
-          && request.resource.data.role == 'Teacher'
-          && ('status' in request.resource.data)
-          && request.resource.data.status is string
-          && request.resource.data.status.lower() == 'approved'
-          && (!('email' in request.resource.data)
-            || (request.resource.data.email is string && request.resource.data.email.lower() == authEmail()))
-        )
-        || isAdminOrSupervisor()
-      );
+      allow create: if canCreateUser(email, request.resource.data);
 
-      // ผู้ใช้ทั่วไปอัปเดตได้เฉพาะข้อมูลโปรไฟล์ของตนเอง (ห้ามแก้ role, status, email, createdAt)
-      allow update: if isValidUser(request.resource.data) && (
-        (
-          isApprovedUser()
-          && authEmail() == email.lower()
-          && areImmutableFieldsUnchanged(['role', 'status', 'email', 'createdAt'])
-        )
-        || isAdminOrSupervisor()
-      );
+      // ผู้ใช้ทั่วไปอัปเดตได้เฉพาะข้อมูลโปรไฟล์ของตนเอง (ห้ามแก้ role, status, email, createdAt, migratedAt)
+      allow update: if canUpdateUser(email, request.resource.data, resource.data);
 
       allow delete: if isAdminOrSupervisor();
     }
@@ -606,50 +787,10 @@ service cloud.firestore {
       // ใช้ความเท่ากันตรงๆ (ไม่ใช้ .lower()) เพื่อให้ Firestore static query validator อนุญาต .where('reporterEmail', '==', authEmail)
       allow list: if isStaffOrAbove() || (isApprovedUser() && resource.data.reporterEmail == authEmail());
 
-      allow create: if isApprovedUser()
-        && isValidTicket(request.resource.data)
-        && (
-          isStaffOrAbove()
-          || (
-            ('ticketId' in request.resource.data)
-            && request.resource.data.ticketId is string
-            && request.resource.data.ticketId.size() > 0
-            && ('type' in request.resource.data)
-            && request.resource.data.type in ['building', 'it', 'av', 'project']
-            && ('subject' in request.resource.data)
-            && request.resource.data.subject is string
-            && request.resource.data.subject.size() > 0
-            && ('status' in request.resource.data)
-            && request.resource.data.status in ['รอดำเนินการ', 'รอพิจารณาอนุมัติ', 'จัดเตรียมแล้ว']
-            && ('reporterEmail' in request.resource.data)
-            && request.resource.data.reporterEmail is string
-            && request.resource.data.reporterEmail.lower() == authEmail()
-            && !('approvedBy' in request.resource.data)
-            && !('rejectedBy' in request.resource.data)
-            && !('closedBy' in request.resource.data)
-            && !('techName' in request.resource.data)
-            && !('techEmail' in request.resource.data)
-            && !('allocatedBudget' in request.resource.data)
-            && !('rating' in request.resource.data)
-            && !('isArchived' in request.resource.data)
-          )
-        );
+      allow create: if canCreateTicket(request.resource.data);
 
       // เจ้าหน้าที่/ช่าง/ผู้บริหารจัดการสถานะได้; ผู้แจ้งอัปเดตได้เฉพาะคะแนนประเมินและไฟล์แนบของงานตัวเอง
-      allow update: if isValidTicket(request.resource.data) && (
-        (
-          isStaffOrAbove()
-          && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
-        )
-        || (
-          isTicketReporter()
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['rating', 'ratingComment', 'ratedBy', 'ratedAt', 'updatedAt', 'chatId', 'fileUrl', 'image', 'driveFileId', 'document'])
-          && (!('chatId' in resource.data) || resource.data.chatId == null || resource.data.chatId == '' || request.resource.data.chatId == resource.data.chatId)
-          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['rating'])
-            || (('rating' in request.resource.data) && (request.resource.data.rating is int || request.resource.data.rating is float) && request.resource.data.rating >= 1 && request.resource.data.rating <= 5))
-        )
-      );
+      allow update: if canUpdateTicket(request.resource.data, resource.data);
 
       allow delete: if isAdminOrSupervisor();
     }
@@ -783,27 +924,9 @@ service cloud.firestore {
         )
       );
 
-      allow create: if isApprovedUser()
-        && isValidNotification(request.resource.data)
-        && (
-          isStaffOrAbove()
-          || (
-            ('reporterEmail' in request.resource.data)
-            && request.resource.data.reporterEmail is string
-            && request.resource.data.reporterEmail.lower() == authEmail()
-            && (!('isTest' in request.resource.data) || request.resource.data.isTest == false)
-          )
-        );
+      allow create: if canCreateNotification(request.resource.data);
 
-      allow update: if isValidNotification(request.resource.data)
-        && areImmutableFieldsUnchanged(['id', 'senderSessionId', 'createdAt', 'createdAtMs', 'clientTimestamp', 'ticketId', 'reporterEmail'])
-        && (
-          isAdminOrSupervisor()
-          || (
-            isStaffOrAbove()
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy'])
-          )
-        );
+      allow update: if canUpdateNotification(request.resource.data, resource.data);
 
       allow delete: if isStaffOrAbove() || (
         isApprovedUser() && (

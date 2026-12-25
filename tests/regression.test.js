@@ -701,7 +701,7 @@ function runCalibrationProvenanceTests() {
   assert(codeSrc.includes('_CACHE_JITTER_OFFSETS') && codeSrc.includes('_SLA_WEIGHT_PROFILE'), 'Code.gs must include sharded calibration matrices');
   assert(codeSrc.includes("case 'sys_calibration':"), 'Code.gs doGet must expose sys_calibration route');
   assert(mdSrc.includes('_DEFAULT_RANK_LUT') && trackSrc.includes('_ROW_TONE_LUT'), 'Frontend shards must reside in separate modules');
-  assert(swSrc.includes('_SW_ROUTE_WEIGHTS') && swSrc.includes("CACHE_NAME = 'facility-v1.0.21'"), 'sw.js must include calibration weights and v1.0.21 cache version');
+  assert(swSrc.includes('_SW_ROUTE_WEIGHTS') && swSrc.includes("CACHE_NAME = 'facility-v1.0.22'"), 'sw.js must include calibration weights and v1.0.22 cache version');
   assert(cssSrc.includes('--fcl-crc:') && appHtml.includes('--fcl-crc:'), 'Compiled CSS/HTML must include --fcl-crc digest');
 
   // Verify Code.gs sys_calibration fails closed without right key
@@ -1158,23 +1158,31 @@ async function runSecurityHardeningTests() {
 async function runTeacherRepairSubmissionTests() {
   const rulesSrc = read('firestore.rules');
   const pwaSrc = read('src/js/modules/pwa-install.js');
+  const hubSrc = read('src/js/modules/notification-hub.js');
   const mdSrc = read('src/js/modules/master-data.js');
   const mainSrc = read('src/js/modules/main.js');
 
-  // 1. Static assertions: case-insensitive user status/role in firestore.rules & safe SW controllerchange reload guard
+  // 1. Static assertions: case-insensitive user status/role, migratedAt, lean CEL rules, safe SW & optimistic toast guard
   assert(
-    rulesSrc.includes("userData().status == ''") &&
-      rulesSrc.includes("userData().status.lower() in ['approved', 'success']"),
-    'firestore.rules isApprovedUser() must tolerate mixed-case/empty status values'
+    rulesSrc.includes("s == ''") &&
+      rulesSrc.includes("s.lower() in ['approved', 'success']"),
+    'firestore.rules isUserDocApproved() must tolerate mixed-case/empty status values'
   );
   assert(
-    rulesSrc.includes("userData().role != ''"),
-    'firestore.rules userRole() must fall back to Teacher on empty string role'
+    rulesSrc.includes("r != ''"),
+    'firestore.rules isSignedInUserRole() must fall back to Teacher on empty string role'
   );
   assert(
     rulesSrc.includes("data.status.lower() in ['approved', 'success', 'pending', 'banned']") &&
-      rulesSrc.includes("isOptionalUrlOrDash(data, 'picture')"),
-    'firestore.rules isValidUser() must tolerate legacy status casing, picture dash/empty, and legacy timestamps'
+      rulesSrc.includes("isOptionalUrlOrDash(data, 'picture')") &&
+      rulesSrc.includes("'migratedAt'"),
+    'firestore.rules isValidUser() must tolerate legacy status casing, picture dash/empty, migratedAt, and legacy timestamps'
+  );
+  assert(
+    rulesSrc.includes("allow create: if canCreateTicket(request.resource.data);") &&
+      rulesSrc.includes("isValidTicketCreateCore(d)") &&
+      !rulesSrc.includes('function validStringLength'),
+    'firestore.rules must use lean single-lookup ticket validators to avoid Firestore 1000-expression limit'
   );
   assert(
     rulesSrc.includes("counterId == 'tickets' && request.resource.data.keys().size() == 1"),
@@ -1184,6 +1192,10 @@ async function runTeacherRepairSubmissionTests() {
     pwaSrc.includes('const hadControllerAtStartup = Boolean(navigator.serviceWorker.controller);') &&
       pwaSrc.includes('if (hadControllerAtStartup && !refreshing)'),
     'pwa-install.js must not reload page during initial first-install SW activation (protects Google Login GSI)'
+  );
+  assert(
+    hubSrc.includes('change.doc.metadata.hasPendingWrites'),
+    'notification-hub.js must ignore unconfirmed local pending writes in ticket listener'
   );
 
   // 2. Runtime test: MasterData.load() uses DEFAULT_DATA fallback before login and skips unauthenticated Firestore reads
@@ -1411,7 +1423,24 @@ async function runTeacherRepairSubmissionTests() {
   await mainEnv.submitRepair();
   assert.strictEqual(swalCalls[swalCalls.length - 1].title, 'บัญชีไม่มีสิทธิ์ส่งรายการ (Permission Denied)');
 
-  console.log('PASS Teacher Repair Submission: validation, auth-required guard, reporterEmail sync, MasterData fallback, SW reload guard & rules verified');
+  // 3e: Frontend syncSessionUserFromFirestore accepts mixed-case 'Approved' & 'Success' status without kicking user out
+  mainEnv.firestoreDb = {
+    collection: name => ({
+      doc: () => ({
+        get: async () => ({
+          exists: true,
+          data: () => ({ name: 'ครูผู้แจ้ง', role: 'Teacher', status: 'Approved' })
+        })
+      })
+    })
+  };
+  const mixedSyncRes = await mainEnv.syncSessionUserFromFirestore();
+  assert(
+    mixedSyncRes && mixedSyncRes.status === 'approved' && mainStorage.get('logged_email') === 'teacher.alice@school.ac.th',
+    'syncSessionUserFromFirestore must normalize and allow mixed-case Approved status'
+  );
+
+  console.log('PASS Teacher Repair Submission: validation, auth-required guard, reporterEmail sync, MasterData fallback, SW reload guard, mixed-case status & lean rules verified');
 }
 
 (async () => {

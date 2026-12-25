@@ -1462,11 +1462,12 @@ async function handleCredentialResponse(response) {
       }
     }
 
-    // 3. ตรวจสอบสถานะการระงับบัญชี (ตามข้อมูลจาก Firestore)
-    if (status === 'banned') {
+    // 3. ตรวจสอบสถานะการระงับบัญชี (ตามข้อมูลจาก Firestore — รองรับทั้งตัวพิมพ์เล็ก/ใหญ่)
+    const normStatus = String(status || 'approved').trim().toLowerCase();
+    if (normStatus === 'banned') {
       throw new Error('บัญชีของคุณถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ');
     }
-    if (status !== 'approved' && status !== 'success') {
+    if (normStatus !== 'approved' && normStatus !== 'success') {
       throw new Error('บัญชีของคุณกำลังรอการอนุมัติสิทธิ์เข้าใช้งาน');
     }
 
@@ -1647,13 +1648,14 @@ async function syncSessionUserFromFirestore() {
 
     const uData = userDoc.data() || {};
     const freshRole = String(uData.role || 'Teacher').trim() || 'Teacher';
-    const freshStatus = String(uData.status || 'approved').trim();
+    const freshStatusRaw = String(uData.status || 'approved').trim();
+    const freshStatus = freshStatusRaw.toLowerCase();
     const freshName = String(uData.name || currentTeacher || '').trim() || currentTeacher;
 
     if (freshStatus === 'banned' || (freshStatus !== 'approved' && freshStatus !== 'success')) {
       handleGlobalLogout({ silent: true });
       alertBox('error', 'ไม่สามารถใช้งานต่อได้', freshStatus === 'banned' ? 'บัญชีของคุณถูกระงับการใช้งาน กรุณาติดต่อผู้ดูแลระบบ' : 'บัญชีของคุณกำลังรอการอนุมัติสิทธิ์เข้าใช้งาน');
-      return { email: savedEmail, role: freshRole, status: freshStatus };
+      return { email: savedEmail, role: freshRole, status: freshStatusRaw };
     }
 
     const changed = (freshRole !== currentRole || freshName !== currentTeacher);
